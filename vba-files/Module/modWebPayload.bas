@@ -107,6 +107,25 @@ End Function
 
 ' Same whitespace and modification-line rules as modTextReport. The upload
 ' always includes both fields, independently of the period-report display flags.
+' Keep preview text plain. Only generated markup may format the Smart Editor body.
+Public Function WebIndentedBody(ByVal body As String) As String
+    Dim lines() As String, i As Long, width As Long
+    If Len(body) = 0 Then Exit Function
+    body = Replace$(body, "&", "&amp;")
+    body = Replace$(body, "<", "&lt;")
+    body = Replace$(body, ">", "&gt;")
+    lines = Split(body, vbCrLf)
+    For i = LBound(lines) To UBound(lines)
+        width = Len(lines(i)) - Len(LTrim$(lines(i)))
+        If width > 0 Then lines(i) = Replace$(Space$(width), " ", "&nbsp;") & Mid$(lines(i), width + 1)
+    Next i
+    If UBound(lines) = 0 Then
+        WebIndentedBody = lines(0)
+    Else
+        WebIndentedBody = "<p>" & Join(lines, "<br>") & "<br></p>"
+    End If
+End Function
+
 Public Function BuildWebTaskBody(ByVal ws As Worksheet, ByVal rowNum As Long, _
                                   ByVal lastRow As Long) As String
     Dim r As Long, subtreeEnd As Long, rootLevel As Long, taskLevel As Long
@@ -139,6 +158,10 @@ Public Function BuildWebTaskBody(ByVal ws As Worksheet, ByVal rowNum As Long, _
     Next r
 End Function
 
+Private Function WebRequestSummary(ByVal minor As String, ByVal requestText As String) As String
+    WebRequestSummary = "[" & minor & "] " & requestText
+End Function
+
 Private Function NewWebUploadItem(ByVal ws As Worksheet, ByVal rowNum As Long, _
                                    ByVal groupRow As Long, ByVal lastRow As Long, _
                                    ByVal identityCounts As Object) As Object
@@ -153,13 +176,15 @@ Private Function NewWebUploadItem(ByVal ws As Worksheet, ByVal rowNum As Long, _
     item.Add "Error", ""
     minor = CleanWebRequestText(WebCellText(ws, rowNum, COL_MINOR_CATEGORY))
     requestText = CleanWebRequestText(WebCellText(ws, rowNum, COL_REQUEST))
-    title = "[" & minor & "] " & requestText
+    title = WebRequestSummary(minor, requestText)
+    item.Add "Request", WebRequestSummary(minor, requestText)
     body = BuildWebTaskBody(ws, rowNum, lastRow)
     item.Add "Title", title
     item.Add "Body", body
     values.Add "GUBUN", "PJT"
     values.Add "REQ_TIT", title
-    values.Add "REQ_RMK", body
+    values.Add "REQ_RMK", WebIndentedBody(CStr(item("Request")))
+    values.Add "ACT_RMK", WebIndentedBody(body)
     values.Add "PGM_NM", minor
     values.Add "PGM_ID", Trim$(WebCellText(ws, rowNum, COL_WEB_PROGRAM_ID))
     AddWebOptionValue ws, rowNum, COL_WEB_REQUESTER, "REQ_UID", "요청자", values, item
@@ -396,4 +421,14 @@ Private Function WebModificationLines(ByVal text As String, ByVal requestStart A
         If Len(CStr(lines(i))) > 0 Then _
             WebModificationLines = WebModificationLines & Space$(requestStart) & ChrW(&H2514) & " " & CStr(lines(i))
     Next i
+End Function
+
+Public Function WebRegistrationValues(ByVal item As Object) As Object
+    Dim values As Object, key As Variant
+    Set values = CreateObject("Scripting.Dictionary")
+    For Each key In item("Values").Keys
+        If key <> "ACT_RMK" Then values.Add key, item("Values")(key)
+    Next key
+    values("REQ_RMK") = item("Request")
+    Set WebRegistrationValues = values
 End Function

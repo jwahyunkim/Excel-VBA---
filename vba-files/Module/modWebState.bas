@@ -15,7 +15,7 @@ Private mWebBasisCache As Object
 Private mWebRowCache As Object
 
 Public Function WebManagedFields() As Variant
-    WebManagedFields = Array("GUBUN", "REQ_UID", "REQ_TIT", "REQ_RMK", "STS", "PGM_MD", "ACT_GUBUN", "ACT_UID", "PGM_NM", "PGM_ID", "ACT_DT_FR", "ACT_DT", "ACT_TIME")
+    WebManagedFields = Array("GUBUN", "REQ_UID", "REQ_TIT", "REQ_RMK", "STS", "PGM_MD", "ACT_GUBUN", "ACT_UID", "PGM_NM", "PGM_ID", "ACT_DT_FR", "ACT_DT", "ACT_TIME", "ACT_RMK")
 End Function
 
 Public Function WebCurrentSite() As String
@@ -636,9 +636,10 @@ Private Function WebValueFingerprint(ByVal value As String) As String
     WebValueFingerprint = CStr(Len(value)) & ":" & Format$(a, "0") & ":" & Format$(b, "0")
 End Function
 
-Public Function WebValuesFingerprint(ByVal values As Object) As String
+Public Function WebValuesFingerprint(ByVal values As Object, Optional ByVal legacy As Boolean = False) As String
     Dim field As Variant, value As String
     For Each field In WebManagedFields()
+        If legacy And field = "ACT_RMK" Then Exit For
         If Not values.Exists(CStr(field)) Then
             WebValuesFingerprint = WebValuesFingerprint & CStr(field) & "=?|"
         Else
@@ -681,7 +682,7 @@ End Function
 
 Public Function WebStateUnresolved(ByVal state As Object) As Boolean
     Select Case CStr(state("Outcome"))
-        Case "등록 시작", "갱신 시작", "결과 미확인", "갱신 결과 미확인", "갱신 일부저장", "기존이력 확인필요"
+        Case "등록 시작", "갱신 시작", "결과 미확인", "갱신 결과 미확인", "갱신 일부저장", "기존이력 확인필요", "삭제 확인 필요"
             WebStateUnresolved = True
     End Select
 End Function
@@ -796,7 +797,11 @@ Public Sub WebRecordState(ByVal ws As Worksheet, ByVal item As Object, ByVal ope
     stateWs.Cells(r, "H").Value2 = operation
     stateWs.Cells(r, "I").Value2 = outcome
     stateWs.Cells(r, "J").Value2 = Format$(Now, "yyyy-mm-dd hh:nn:ss")
-    stateWs.Cells(r, "N").Value2 = WebValuesFingerprint(item("Values"))
+    If operation = "등록" And Not confirmedValues Is Nothing Then
+        stateWs.Cells(r, "N").Value2 = WebValuesFingerprint(confirmedValues)
+    Else
+        stateWs.Cells(r, "N").Value2 = WebValuesFingerprint(item("Values"))
+    End If
     If Len(requestNo) > 0 Then stateWs.Cells(r, "E").Value2 = requestNo
     If outcome = "등록완료" Or outcome = "갱신완료" Or outcome = "연결완료" Then
         stateWs.Cells(r, "D").Value2 = requestNo
@@ -806,6 +811,11 @@ Public Sub WebRecordState(ByVal ws As Worksheet, ByVal item As Object, ByVal ope
         stateWs.Cells(r, "L").Value2 = WebValuesFingerprint(confirmedValues)
         stateWs.Cells(r, "M").Value2 = WebUnitMembers(ws, CLng(item("Row")))
         If confirmedValues.Exists("REQ_UID") Then stateWs.Cells(r, "O").Value2 = CStr(confirmedValues("REQ_UID"))
+    ElseIf outcome = "삭제완료" Then
+        stateWs.Range("D" & r & ":G" & r).ClearContents
+        stateWs.Range("K" & r & ":O" & r).ClearContents
+    ElseIf outcome = "삭제 확인 필요" Then
+        stateWs.Cells(r, "E").ClearContents
     ElseIf outcome = "등록실패" Or outcome = "갱신실패" Or outcome = "미등록 확인" Then
         stateWs.Cells(r, "E").ClearContents
     End If
@@ -871,7 +881,7 @@ Public Function WebTaskStructureIssue(ByVal ws As Worksheet) As String
     Next taskWs
     For r = 1 To UBound(stateRows, 1)
         sourceId = CStr(stateRows(r, 1))
-        If CStr(stateRows(r, 9)) = "이력 삭제" Then GoTo NextState
+        If CStr(stateRows(r, 9)) = "이력 삭제" Or CStr(stateRows(r, 9)) = "삭제완료" Then GoTo NextState
         If Not connections.Exists(sourceId) Then GoTo NextState
         taskRow = 0: foundAnywhere = rowMap.Exists(sourceId)
         If foundAnywhere Then
@@ -955,3 +965,26 @@ Public Sub RefreshWebTaskPeriods(ByVal ws As Worksheet)
         End If
     Next r
 End Sub
+
+Public Function WebBaselineMatches(ByVal server As Object, ByVal baseline As String, ByVal desired As Object) As Boolean
+    If WebValuesFingerprint(server) = baseline Then
+        WebBaselineMatches = True
+    ElseIf WebValuesFingerprint(server, True) = baseline Then
+        ' Older journals did not track the processing note. Do not assume ownership of a separate note.
+        If Not server.Exists("ACT_RMK") Then Exit Function
+        WebBaselineMatches = (WebValueFingerprint(CStr(server("ACT_RMK"))) = WebValueFingerprint(CStr(server("REQ_RMK"))) Or _
+                              WebValueFingerprint(CStr(server("ACT_RMK"))) = WebValueFingerprint(CStr(desired("ACT_RMK"))))
+    End If
+End Function
+
+' Only the request text is sourced from the web. The full snapshot is still
+' compared again before posting, and deletion always checks the full baseline.
+Public Function WebPreviewBaselineMatches(ByVal server As Object, ByVal baseline As String, ByVal desired As Object) As Boolean
+    Dim first As Long, last As Long, adjusted As String
+    first = InStr(1, baseline, "|REQ_RMK=", vbBinaryCompare)
+    If first = 0 Then Exit Function
+    last = InStr(first + 1, baseline, "|")
+    If last = 0 Then Exit Function
+    adjusted = Left$(baseline, first) & "REQ_RMK=" & WebValueFingerprint(CStr(server("REQ_RMK"))) & Mid$(baseline, last)
+    WebPreviewBaselineMatches = WebBaselineMatches(server, adjusted, desired)
+End Function

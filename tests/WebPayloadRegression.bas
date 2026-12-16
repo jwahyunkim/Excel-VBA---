@@ -80,7 +80,11 @@ Public Function RunWebPayloadRegression() As String
     WebRegressionEqual CStr(values("ACT_DT_FR")), "2026-10-01", "actual start only", checked
     WebRegressionEqual CStr(values("ACT_DT")), "2026-10-02", "actual finish only", checked
     WebRegressionEqual CStr(values("ACT_TIME")), "0", "explicit zero minutes allowed", checked
-    WebRegressionEqual CStr(values.Count), "13", "only expected form fields", checked
+    WebRegressionEqual CStr(values("REQ_RMK")), "[소분류] 레벨3 첫 요청", "request summary", checked
+    values("REQ_TIT") = "changed title"
+    WebRegressionEqual CStr(WebRegistrationValues(item)("REQ_RMK")), "[소분류] 레벨3 첫 요청", "independent of title", checked
+    values("REQ_TIT") = "[소분류] 레벨3 첫 요청"
+    WebRegressionEqual CStr(values.Count), "14", "request and processing fields", checked
     WebRegressionContains CStr(item("Body")), "└ 첫 수정" & vbCrLf & vbCrLf & "  └ 둘째 수정", "multiline modification alignment and blank line", checked
     WebRegressionAssert InStr(CStr(items(2)("Body")), "└") = 0, "blank modification has no marker", checked
     WebRegressionAssert InStr(CStr(items(3)("Body")), "그룹 B") = 0, "subtree stops at next group", checked
@@ -97,6 +101,14 @@ Public Function RunWebPayloadRegression() As String
     WebRegressionContains body, "그룹 A", "root request is in body", checked
     WebRegressionContains body, "    - 레벨2 분기", "L2 indentation", checked
     WebRegressionContains body, "        " & ChrW(&HB7) & " 레벨3 첫 요청", "L3 indentation", checked
+    WebRegressionContains CStr(items(1)("Values")("ACT_RMK")), "<br>&nbsp;&nbsp;&nbsp;&nbsp;- 레벨2 분기", "web L2 indent", checked
+    WebRegressionContains CStr(items(1)("Values")("ACT_RMK")), "<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;" & ChrW(&HB7) & " 레벨3 첫 요청", "web L3 indent", checked
+    WebRegressionEqual WebIndentedBody("  └ A  B" & vbCrLf & vbCrLf & "  └ C"), _
+        "<p>&nbsp;&nbsp;└ A  B<br><br>&nbsp;&nbsp;└ C<br></p>", "blank line and indentation", checked
+    WebRegressionEqual WebIndentedBody("A & B <br> &lt;" & vbCrLf & "- C"), _
+        "<p>A &amp; B &lt;br&gt; &amp;lt;<br>- C<br></p>", "literal markup escaped once", checked
+    WebRegressionEqual WebIndentedBody("Single line"), "Single line", "plain single line unchanged", checked
+    WebRegressionEqual WebIndentedBody(""), "", "empty body unchanged", checked
     WebRegressionAssert InStr(body, "그룹 B") = 0, "level 1 group boundary", checked
     ws.Cells(5, COL_WEB_LEVEL).Value2 = 2
     Set items = BuildWebUploadItems(ws)

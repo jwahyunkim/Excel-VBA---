@@ -45,7 +45,7 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
         if ($number -ne 'RQ9101') { $html += (Field '__EVENTTARGET' '') + (Field '__EVENTARGUMENT' '') }
         foreach ($name in @('REQ_TIT','PGM_NM','PGM_ID','ACT_DT_FR','ACT_DT','ACT_TIME','ADM_REMARK','ACCPT_RMK','unique_key')) { $html += Field $name $record[$name] }
         foreach ($name in @('REQ_RMK','ACT_RMK')) { $html += '<textarea name="' + $name + '" id="' + $name + '">' + "`r`n" + [Net.WebUtility]::HtmlEncode($record[$name]) + '</textarea>' }
-        $html += Choice 'GUBUN' $record['GUBUN'] @('PJT','MA')
+        $html += Choice 'GUBUN' $record['GUBUN'] @('','PJT','MA')
         $html += Choice 'STS' $record['STS'] @('1','5','9')
         $html += Choice 'PGM_MD' $record['PGM_MD'] @('','M')
         $html += Choice 'ACT_GUBUN' $record['ACT_GUBUN'] @('','300')
@@ -53,7 +53,7 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
         return $html + '<a id="btnSaveReq" href="javascript:__doPostBack(&#39;btnSaveReq&#39;,&#39;&#39;)"></a>' +
             '<a id="btnSave" href="javascript:__doPostBack(&#39;btnSave&#39;,&#39;&#39;)"></a></form>'
     }
-    foreach ($number in @('RQ9101','RQ9102','RQ9103','RQ9104','RQ9199')) {
+    foreach ($number in @('RQ9101','RQ9102','RQ9103','RQ9104','RQ9105','RQ9106','RQ9199','RQ202610220001','RQ202610220002')) {
         $saved[$number] = @{
             REQ_TIT='old-title'; REQ_RMK="old request <p>&amp; 50% + 한글`r`n둘째"; GUBUN='PJT'; STS='1'; PGM_MD=''; ACT_GUBUN='';
             PGM_NM='old-program'; PGM_ID='old-id'; ACT_DT_FR='2026-10-01'; ACT_DT='2026-10-22'; ACT_TIME='30'; ACT_UID='worker';
@@ -61,6 +61,7 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
         }
         $existingViews[$number] = 0
     }
+    $saved['RQ9105']['ACT_RMK'] = $saved['RQ9105']['REQ_RMK']
     $saved['RQ9199']['GUBUN'] = 'MA'
     try {
         Write-Output 'READY'
@@ -118,6 +119,19 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
                 $html = ''
             } elseif ($target -eq '/support/Default.aspx') {
                 if ($cookie -notmatch 'auth=yes') { throw 'fixture auth cookie absent' }
+            } elseif ($target -like '/support/C0/c0200_01.aspx?*') {
+                if ($target -notmatch 'GUB3=fixture-user&FR_DT=2026-10-(01|02|22)&TO_DT=2026-10-(01|02|22)&') { throw 'incorrect date/account' }
+                $range = $Matches[1] + '-' + $Matches[2]
+                if ($range -notin '01-01','01-22','02-02','02-22','22-22') { throw 'unexpected list range' }
+                $html = '<form><table id="tblmain"><th>' + (-join [char[]](0xc694,0xccad,0xbc88,0xd638)) + '</th>'
+                if ($range -in '01-01','02-22' -and $saved.ContainsKey('RQ202610220001')) {
+                    $html += '<a href="Javascript:wf_DelReq( ''RQ202610220001'');">Delete</a><span class="req_no">RQ202610220001</span>'
+                }
+                $html += '</table></form>'
+            } elseif ($target -eq '/support/BizPage/c0Biz.aspx?SP=TGS_WEB_USP_C0100_DEL&REQ_NO=RQ202610220001') {
+                if ($method -ne 'GET' -or $cookie -notmatch 'auth=yes' -or !$saved.ContainsKey('RQ202610220001')) { throw 'unexpected delete' }
+                $saved.Remove('RQ202610220001')
+                $html = ''
             } elseif ($target -eq '/support/C0/c0210_in.aspx' -and $method -eq 'GET') {
                 if ($cookie -notmatch 'auth=yes') { throw 'fixture auth cookie absent on registration' }
                 $sequence++
@@ -145,6 +159,10 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
                 foreach ($name in @('ADM_REMARK','ACCPT_RMK','unique_key')) {
                     if ($postedValues[$name] -cne $record[$name]) { throw ('web-only value changed: ' + $name) }
                 }
+                if ($postedValues['GUBUN'] -cne 'PJT') { throw 'missing project selection' }
+                if ($number -eq 'RQ9105' -and $postedValues['__EVENTTARGET'] -eq 'btnSave') {
+                    $record['ACT_RMK'] = [Net.WebUtility]::UrlDecode($postedValues['ACT_RMK'])
+                }
                 if ([Net.WebUtility]::UrlDecode($postedValues['ACT_RMK']) -cne $record['ACT_RMK']) { throw 'web-only ACT_RMK was changed or incorrectly encoded' }
                 $eventTarget = $postedValues['__EVENTTARGET']
                 if ($number -eq 'RQ9102' -and $eventTarget -eq 'btnSave') {
@@ -153,6 +171,7 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
                     continue
                 }
                 if ($eventTarget -eq 'btnSaveReq') {
+                    if ($number -eq 'RQ9105') { $record['GUBUN'] = '' }
                     $record['REQ_TIT'] = $postedValues['REQ_TIT']
                     $record['REQ_RMK'] = [Net.WebUtility]::UrlDecode($postedValues['REQ_RMK'])
                 } elseif ($eventTarget -eq 'btnSave') {
@@ -174,6 +193,8 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
                         $record['unique_key'] = 'upload-state-' + $existingViews[$number]
                         if ($number -eq 'RQ9101' -and $existingViews[$number] -eq 2) {
                             $record['ADM_REMARK'] = 'web-report-updated-after-preview'
+                        }
+                        if ($number -eq 'RQ9106' -and $existingViews[$number] -eq 2) {
                             $record['ACT_RMK'] += "`r`n웹에서만 추가한 내용 % + &"
                         }
                         if ($number -eq 'RQ9104' -and $existingViews[$number] -eq 2) { $record['REQ_TIT'] = 'remote-title' }
@@ -183,6 +204,8 @@ $fixtureJob = Start-Job -ArgumentList $fixturePort,$serverTrace -ScriptBlock {
                         foreach ($name in @('REQ_TIT','GUBUN','STS','PGM_NM','PGM_ID','ACT_TIME')) { $html += Field $name $record[$name] }
                         $html += '</form>'
                     }
+                } elseif ($number -eq 'RQ202610220001') {
+                    $html = '<form>' + (Field 'seqNum' $number) + (Field 'REQ_TIT' '') + '<textarea id="REQ_RMK" name="REQ_RMK"></textarea></form>'
                 } else { $html = '<form>not found</form>' }
             } else { throw ('unexpected fixture request ' + $method + ' ' + $target) }
             $payload = [Text.Encoding]::UTF8.GetBytes($html)
@@ -235,8 +258,8 @@ try {
     $fixtureOutput = @($fixtureJob.ChildJobs[0].Output | ForEach-Object { [string]$_ })
     if (-not $NoNetwork) {
         if ($fixtureOutput -notcontains 'SAVE_POSTS=2') { throw 'fixture did not observe exactly two POSTs (success + unknown), or a stale option was submitted' }
-        if ($fixtureOutput -notcontains 'UPDATE_POSTS=5') { throw 'fixture did not observe exactly five update POSTs (two-tab success + partial + confirmed lost response), or a rejected update was submitted' }
-        Write-Output 'PASS: exactly two registration / five update POSTs; web-only values preserved; no automatic POST retry; no live website save'
+        if ($fixtureOutput -notcontains 'UPDATE_POSTS=7') { throw 'fixture did not observe exactly seven update POSTs (two-tab success + partial + confirmed lost response), or a rejected update was submitted' }
+        Write-Output 'PASS: exactly two registration / seven update POSTs; web-only values preserved; no automatic POST retry; no live website save'
     }
 } catch {
     $testFailure = $_

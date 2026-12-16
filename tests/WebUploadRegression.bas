@@ -222,10 +222,18 @@ Public Function RunWebUploadRegression() As String
 
     stage = "new registration and stable request binding"
     WebUploadMockReset "success"
+    preview.Range("D5").Value2 = "   "
+    On Error Resume Next
+    UploadWebTasks False
+    caught = Err.Description: Err.Clear
+    On Error GoTo Failed
+    WebUploadRegressionContains caught, "D5", "blank request blocked", checked
+    WebUploadRegressionEqual CStr(WebUploadMockPostCount), "0", "invalid draft blocks batch before POST", checked
+    preview.Range("D5").Value2 = "직접 입력한 요청"
     UploadWebTasks False
     Set log = ThisWorkbook.Worksheets(WEB_LOG_SHEET_NAME)
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "2", "two new requests", checked
-    WebUploadRegressionEqual CStr(WebUploadMockJournalChecks), "2", "journal saved before every POST", checked
+    WebUploadRegressionEqual CStr(WebUploadMockJournalChecks), "4", "journal saved before every POST", checked
     Set state = WebTaskState(firstId)
     no = CStr(state("RequestNo"))
     Set state = WebTaskState(GetWebTaskId(ws, 8))
@@ -238,7 +246,22 @@ Public Function RunWebUploadRegression() As String
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "2", "repeat never duplicates", checked
     WebUploadRegressionSelect ws, 7, "Y"
     PreviewWebTasks False
-    WebUploadRegressionEqual CStr(mPreviewItems.Count), "0", "server-confirmed unchanged selection leaves preview", checked
+    WebUploadRegressionEqual CStr(mPreviewItems.Count), "1", "unchanged request stays editable", checked
+    WebUploadRegressionEqual CStr(preview.Range("D4").Value2), "요청사항", "request header", checked
+    WebUploadRegressionAssert Not preview.Range("D5").Locked And preview.Range("E5").Locked And preview.Range("C5").Locked, "only request editable", checked
+    WebUploadRegressionEqual CStr(preview.Range("D5").Value2), "직접 입력한 요청", "new request persisted", checked
+    Set server = WebReadExistingValues(Nothing, no)
+    server("REQ_RMK") = "<p>웹 요청 &amp; 확인<br>둘째 줄<br></p>"
+    WebUploadMockSetServer no, server
+    PreviewWebTasks False
+    WebUploadRegressionEqual CStr(preview.Range("D5").Value2), "웹 요청 & 확인" & vbLf & "둘째 줄", "web request takes priority", checked
+    preview.Range("D5").Value2 = "요청만 수정"
+    PreviewWebTasks False
+    WebUploadRegressionEqual CStr(preview.Range("D5").Value2), "요청만 수정", "draft survives refresh", checked
+    UploadWebTasks False
+    Set server = WebReadExistingValues(Nothing, no)
+    WebUploadRegressionEqual CStr(server("REQ_RMK")), "요청만 수정", "request-only update", checked
+    WebUploadRegressionAssert server("REQ_TIT") <> server("REQ_RMK"), "title independent", checked
     WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "N", "unchanged selection is completed without another POST", checked
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "2", "unchanged preview never creates a request", checked
 
@@ -299,7 +322,8 @@ Public Function RunWebUploadRegression() As String
     PreviewWebTasks False
     Set state = WebTaskState(firstId)
     WebUploadRegressionEqual CStr(state("RequestNo")), expectedRequestNoExisting, "existing request binding restored without replacement", checked
-    WebUploadRegressionEqual CStr(mPreviewItems.Count), "0", "restored unchanged request is excluded after verified comparison", checked
+    WebUploadRegressionEqual CStr(mPreviewItems.Count), "1", "restored unchanged request stays editable", checked
+    UploadWebTasks False
     WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "N", "restored unchanged unit selection cleared", checked
     ws.Unprotect
     ApplyWebTaskProtection ws
@@ -319,9 +343,16 @@ Public Function RunWebUploadRegression() As String
     stage = "update uses same request and preserves web-only processing text"
     Set session = OpenConfiguredWebSession()
     Set server = WebReadExistingValues(session, no)
+    originalBody = server("ACT_RMK")
+    WebUploadRegressionEqual CStr(server("REQ_RMK")), "요청만 수정", "web request retained", checked
+    WebUploadRegressionContains originalBody, "수정 7", "processing contains detail", checked
     server("ACT_RMK") = "web processing note"
     WebUploadMockSetServer no, server
     ws.Cells(7, COL_MODIFICATION).Value2 = "갱신할 수정 내용"
+    PreviewWebTasks False
+    WebUploadRegressionEqual CStr(preview.Cells(5, 1).Value2), "확인 필요", "independent web note blocks overwrite", checked
+    server("ACT_RMK") = originalBody
+    WebUploadMockSetServer no, server
     PreviewWebTasks False
     WebUploadRegressionEqual CStr(preview.Cells(5, 1).Value2), "갱신", "edited registered task is update", checked
     WebUploadMockReset "success"
@@ -331,7 +362,8 @@ Public Function RunWebUploadRegression() As String
     Set state = WebTaskState(firstId)
     WebUploadRegressionEqual CStr(state("RequestNo")), no, "request number retained", checked
     Set server = WebReadExistingValues(session, no)
-    WebUploadRegressionEqual CStr(server("ACT_RMK")), "web processing note", "unmanaged web note preserved", checked
+    WebUploadRegressionContains CStr(server("ACT_RMK")), "갱신할 수정 내용", "only processing detail updated", checked
+    WebUploadRegressionEqual CStr(server("REQ_RMK")), "요청만 수정", "request stays short", checked
     WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "N", "confirmed update clears selection", checked
     WebUploadRegressionEqual CStr(mPreviewItems.Count), "0", "confirmed update disappears from preview", checked
 
@@ -361,6 +393,7 @@ Public Function RunWebUploadRegression() As String
     ws.Unprotect
     WebUploadRegressionSeedRow ws, 10
     ws.Cells(10, COL_REQUEST).Value2 = "새로운 독립 등록 단위"
+    ws.Cells(10, COL_MODIFICATION).ClearContents
     ws.Cells(10, COL_LEVEL).Value2 = 1
     ws.Cells(10, COL_WEB_LEVEL).Value2 = 1
     ws.Cells(10, COL_WEB_ENABLED).Value2 = "Y"
@@ -373,9 +406,9 @@ Public Function RunWebUploadRegression() As String
     WebUploadRegressionEqual CStr(mPreviewItems(2)("Operation")), "신규", "mixed batch second row automatically creates", checked
     WebUploadMockReset "success"
     UploadWebTasks False
-    WebUploadRegressionEqual CStr(WebUploadMockUpdateCount), "1", "mixed batch updates one bound request", checked
+    WebUploadRegressionEqual CStr(WebUploadMockUpdateCount), "2", "mixed batch updates existing and saves new processing", checked
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "1", "mixed batch creates one unregistered request", checked
-    WebUploadRegressionEqual CStr(WebUploadMockJournalChecks), "2", "mixed batch persists each start journal before POST", checked
+    WebUploadRegressionEqual CStr(WebUploadMockJournalChecks), "3", "mixed batch persists each start journal before POST", checked
     WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2) & CStr(ws.Cells(10, COL_WEB_ENABLED).Value2), "NN", "mixed batch clears all source selections", checked
     WebUploadRegressionEqual CStr(mPreviewItems.Count), "0", "mixed batch completed units leave preview", checked
 
@@ -386,7 +419,7 @@ Public Function RunWebUploadRegression() As String
     WebUploadMockSetServer no, server
     PreviewWebTasks False
     WebUploadRegressionEqual CStr(preview.Cells(5, 1).Value2), "확인 필요", "server conflict blocks update", checked
-    WebUploadRegressionContains CStr(preview.Cells(5, 13).Value2), "웹 내용", "conflict message", checked
+    WebUploadRegressionContains CStr(preview.Cells(5, 14).Value2), "웹 내용", "conflict message", checked
     WebUploadMockReset "success"
     UploadWebTasks False
     WebUploadRegressionEqual CStr(WebUploadMockUpdateCount), "0", "conflict never overwrites", checked
@@ -418,7 +451,7 @@ Public Function RunWebUploadRegression() As String
     WebUploadRegressionContains caught, "다른 업무", "same request cannot bind two units", checked
     config.Range("B2").Value2 = "http://other.invalid/support/"
     PreviewWebTasks False
-    WebUploadRegressionContains CStr(preview.Cells(5, 13).Value2), "다른 사이트", "site change cannot reuse existing task binding", checked
+    WebUploadRegressionContains CStr(preview.Cells(5, 14).Value2), "다른 사이트", "site change cannot reuse existing task binding", checked
     config.Range("B2").Value2 = "http://fixture.invalid/support/"
 
     stage = "missing requester option retains verified immutable server ID"
@@ -483,9 +516,19 @@ Public Function RunWebUploadRegression() As String
     WebUploadRegressionSelect ws, 7, "Y"
     PreviewWebTasks False
     WebUploadRegressionEqual CStr(mPreviewItems(1)("Operation")), "신규", "known failed new request is safely eligible for retry", checked
+    WebUploadMockReset "success,failed"
+    UploadWebTasks False
+    Set state = WebTaskState(firstId)
+    no = CStr(state("RequestNo"))
+    WebUploadRegressionAssert Len(no) > 0 And CStr(state("Outcome")) = "갱신실패", "format failure retains confirmed request", checked
+    WebUploadRegressionEqual CStr(state("Baseline")), WebValuesFingerprint(WebReadExistingValues(Nothing, no)), "plain baseline persisted", checked
+    WebUploadRegressionSelect ws, 7, "Y"
+    PreviewWebTasks False
+    WebUploadRegressionEqual CStr(mPreviewItems(1)("Operation")), "갱신", "format retry uses existing request", checked
     WebUploadMockReset "success"
     UploadWebTasks False
-    WebUploadRegressionEqual CStr(WebUploadMockPostCount), "1", "known failed new request retries once", checked
+    WebUploadRegressionEqual CStr(WebUploadMockPostCount), "0", "format retry never duplicates", checked
+    WebUploadRegressionEqual CStr(WebUploadMockUpdateCount), "1", "format retry updates once", checked
     WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "N", "successful new retry clears selection", checked
     stage = "legacy migration preserves confirmed number after start and failure rows"
     WebUploadRegressionResetJournal
@@ -522,6 +565,20 @@ Public Function RunWebUploadRegression() As String
     ws.Cells(6, COL_WEB_LEVEL).Value2 = 2
     HandleWebTaskChange ws, ws.Cells(6, COL_WEB_LEVEL)
     Set item = BuildWebItemForRow(ws, 6)
+    Set mPreviewSource = ws
+    stage = "delete confirmation releases exactly one registration and allows new upload"
+    RecordWebOutcome item, "등록완료", "RQ202610220001", "offline fixture"
+    RecordWebOutcome item, "삭제 확인 필요", "RQ202610220001", "offline", "삭제"
+    Set state = WebTaskState(CStr(item("SourceId")))
+    WebUploadRegressionAssert WebStateUnresolved(state), "unconfirmed deletion blocks upload", checked
+    WebUploadRegressionEqual CStr(state("RequestNo")), "RQ202610220001", "retain pending deletion", checked
+    FinishWebDeletion ws, item, "RQ202610220001", "offline deletion verified"
+    Set state = WebTaskState(CStr(item("SourceId")))
+    WebUploadRegressionEqual CStr(state("RequestNo")) & CStr(state("Baseline")) & CStr(state("RequesterCode")), "", "release deleted binding", checked
+    WebUploadRegressionEqual NewWebTaskIssue(CStr(item("SourceId")), state), "", "deletion closes prior registration", checked
+    WebUploadRegressionEqual CStr(ws.Cells(6, COL_WEB_ENABLED).Value2), "N", "no automatic re-registration", checked
+    WebUploadRegressionEqual CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "N", "child selection reset", checked
+    WebUploadRegressionResetJournal
     Set mPreviewSource = ws
     RecordWebOutcome item, "등록완료", "RQOWNERSHIP", "offline fixture"
     ws.Cells(7, COL_MODIFICATION).Value2 = "같은 등록 단위 안의 본문 변경"
@@ -1108,9 +1165,9 @@ Private Sub WebUploadRegressionGroupedCompletion(ByVal original As Worksheet, By
     PreviewWebTasks False
     WebUploadRegressionEqual CStr(mPreviewItems.Count), "3", "mixed batch includes two registration units and one selected diagnostic", checked
     WebUploadRegressionEqual CStr(ws.Cells(11, COL_WEB_ENABLED).Value2), "Y", "trailing selection on a task-free row survives preview until execution", checked
-    WebUploadRegressionContains CStr(mPreviewItems(1)("Values")("REQ_RMK")), "성공 단위의 하위 내용", "representative payload retains child task body", checked
+    WebUploadRegressionContains CStr(mPreviewItems(1)("Values")("ACT_RMK")), "성공 단위의 하위 내용", "representative payload retains child task body", checked
     groupBusiness = WebUploadRegressionBusinessSnapshot(ws)
-    WebUploadMockReset "success,failed"
+    WebUploadMockReset "success,success,failed"
     UploadWebTasks False
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "2", "grouped batch attempts both independent units", checked
     WebUploadRegressionEqual CStr(ws.Cells(6, COL_WEB_ENABLED).Value2) & CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "NN", "confirmed representative clears its inherited child selection", checked
@@ -1121,13 +1178,14 @@ Private Sub WebUploadRegressionGroupedCompletion(ByVal original As Worksheet, By
     WebUploadRegressionEqual WebUploadRegressionBusinessSnapshot(ws), groupBusiness, "selection reset preserves task body dates and work minutes", checked
     WebUploadRegressionEqual WebUploadRegressionRangeSnapshot(original.Range(COL_WEB_ENABLED & DATA_START_ROW & ":" & COL_WEB_ENABLED & GetLastDataRow(original))), otherSelection, "accepted grouped execution preserves every other-sheet selection", checked
     Set state = WebTaskState(firstId)
-    WebUploadRegressionEqual CStr(state("Outcome")), "등록완료", "successful grouped connection is retained after clearing Y", checked
+    WebUploadRegressionEqual CStr(state("Outcome")), "갱신완료", "successful grouped connection is retained after clearing Y", checked
     WebUploadRegressionAssert Len(CStr(state("RequestNo"))) > 0 And Len(CStr(state("Baseline"))) > 0, "successful grouped request and confirmed fingerprint are retained", checked
     Set state = WebTaskState(failedId)
     WebUploadRegressionEqual CStr(state("Outcome")), "등록실패", "failed sibling records its independent outcome", checked
     WebUploadRegressionSelect ws, 7, "Y"
     WebUploadRegressionEqual CStr(ws.Cells(6, COL_WEB_ENABLED).Value2) & CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "YY", "child selection reselects its existing registration unit", checked
     PreviewWebTasks False
+    UploadWebTasks False
     WebUploadRegressionEqual CStr(ws.Cells(6, COL_WEB_ENABLED).Value2) & CStr(ws.Cells(7, COL_WEB_ENABLED).Value2), "NN", "verified unchanged group clears representative and inherited child flags", checked
     WebUploadRegressionEqual CStr(ws.Cells(8, COL_WEB_ENABLED).Value2), "N", "unchanged-group cleanup keeps sibling selection cleared", checked
     WebUploadRegressionEqual CStr(WebUploadMockPostCount), "2", "unchanged-group preview sends no new request", checked

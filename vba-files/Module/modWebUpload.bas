@@ -23,6 +23,7 @@ Private mPreviewDecisionSnapshot As String
 Private mWebBusy As Boolean
 Private mConfigTaskSheet As Worksheet
 Private mConfigTaskRow As Long
+Private mDeleteTaskId As String
 Private mLinkSourceId As String
 Private mLinkRequestNo As String
 Private mLinkServerFingerprint As String
@@ -188,6 +189,9 @@ Public Sub EnsureWebConfigSheet()
     AddWebButton ws, "btnWebLogin", "로그인 확인", "TestWebLogin", ws.Range("A13").Left, ws.Range("A13").Top, 105
     AddWebButton ws, "btnWebOptions", "선택목록 갱신", "RefreshWebOptions", ws.Range("B13").Left, ws.Range("B13").Top, 120
     AddWebButton ws, "btnWebLinkRequest", "선택행 요청번호 연결", "LinkSelectedWebRequest", ws.Range("B19").Left, ws.Range("B19").Top, 160
+    ws.Rows("19:21").RowHeight = 24
+    AddWebButton ws, "btnWebDeleteRequest", "선택행 웹 삭제·연결 정리", "DeleteSelectedWebRequest", ws.Range("B21").Left, ws.Range("B21").Top, 160
+    ws.Shapes("btnWebDeleteRequest").TextFrame2.TextRange.Font.Fill.ForeColor.RGB = RGB(160, 35, 35)
     AddWebButton ws, "btnWebResolveAttempt", "선택행 전송결과 확인", "ResolveSelectedWebAttempt", ws.Range("B20").Left, ws.Range("B20").Top, 160
 End Sub
 
@@ -389,7 +393,7 @@ Public Function GetWebTaskId(ByVal ws As Worksheet, ByVal rowNum As Long) As Str
     GetWebTaskId = Trim$(CStr(ws.Cells(rowNum, COL_WEB_TASK_ID).Value2))
 End Function
 
-Private Function NewWebTaskId() As String
+Public Function NewWebTaskId() As String
     Dim value As WEB_TASK_GUID, rawGuid As String
     rawGuid = String$(39, vbNullChar)
     If CoCreateGuid(value) <> 0 Then
@@ -911,6 +915,7 @@ Public Sub OpenWebConfig()
     If IsWebTaskSheet(ActiveSheet) Then
         Set mConfigTaskSheet = ActiveSheet
         mConfigTaskRow = ActiveCell.Row
+        mDeleteTaskId = GetWebTaskId(mConfigTaskSheet, mConfigTaskRow)
     End If
     EnsureWebConfigSheet
     ThisWorkbook.Worksheets(WEB_CONFIG_SHEET_NAME).Activate
@@ -921,7 +926,7 @@ Public Sub EnsureWebHistorySheets()
     EnsureWebStateSheet
 End Sub
 
-Public Sub ResetWebPreviewAfterMigration()
+Public Sub ResetWebPreviewAfterMigration(Optional ByVal notice As String = "데이터를 가져왔습니다. 메인 시트에서 웹등록 미리보기를 다시 만드세요.")
     Dim preview As Worksheet, buttonName As Variant
     Set mPreviewItems = Nothing
     Set mPreviewSource = Nothing
@@ -945,7 +950,7 @@ Public Sub ResetWebPreviewAfterMigration()
     preview.Cells.Clear
     preview.Cells.Locked = True
     preview.Range("A1").Value2 = "프로젝트 실적 미리보기"
-    preview.Range("A2").Value2 = "데이터를 가져왔습니다. 메인 시트에서 웹등록 미리보기를 다시 만드세요."
+    preview.Range("A2").Value2 = notice
     For Each buttonName In Array("btnWebUploadPreview", "btnWebPreviewRefresh", "btnWebLinkConfirm", "btnWebLinkCancel")
         On Error Resume Next
         preview.Shapes(CStr(buttonName)).Visible = msoFalse
@@ -1008,7 +1013,11 @@ Private Function NewWebTaskIssue(ByVal sourceId As String, ByVal state As Object
         Exit Function
     End If
     outcome = CStr(state("Outcome"))
-    If outcome <> vbNullString And outcome <> "등록실패" And outcome <> "미등록 확인" Then
+    If outcome = "이력 삭제" Then
+        NewWebTaskIssue = "웹에서 이미 삭제했다면 웹 설정의 선택행 웹 삭제·연결 정리를 실행하세요. 웹에 남아 있다면 요청번호를 연결하세요."
+        Exit Function
+    End If
+    If outcome <> vbNullString And outcome <> "등록실패" And outcome <> "미등록 확인" And outcome <> "삭제완료" Then
         NewWebTaskIssue = "기존 이력의 요청번호가 연결되지 않았습니다. 웹 설정에서 요청번호 연결을 확인하세요."
         Exit Function
     End If
@@ -1027,6 +1036,7 @@ Private Function NewWebTaskIssue(ByVal sourceId As String, ByVal state As Object
                     Exit Function
                 End If
             Else
+                If outcome = "삭제완료" And site = WebCurrentSite() Then Exit For
                 If Len(latestOutcome) = 0 Then latestOutcome = outcome
                 If outcome = "등록완료" Or outcome = "갱신완료" Or outcome = "연결완료" Then
                     NewWebTaskIssue = "등록 이력은 있으나 요청번호 연결이 없습니다. 기존 업무를 연결한 뒤 갱신하세요."
@@ -1057,6 +1067,10 @@ Private Sub AssessWebItem(ByVal item As Object, ByRef session As Object)
         Exit Sub
     End If
     item("RequestNo") = requestNo
+    If state("Outcome") = "삭제 확인 필요" Then
+        item("Error") = "웹 설정의 선택행 웹 삭제·연결 정리에서 삭제 결과를 확인하세요."
+        Exit Sub
+    End If
     If WebStateUnresolved(state) Or Len(CStr(state("PendingNo"))) > 0 Then
         item("Error") = "앞선 전송 결과를 웹에서 먼저 확인하세요: " & requestNo & ". 실제 요청번호를 연결하여 확인값을 복구할 수 있습니다."
         Exit Sub
@@ -1070,7 +1084,9 @@ Private Sub AssessWebItem(ByVal item As Object, ByRef session As Object)
     Set server = WebReadExistingValues(session, requestNo)
     currentFingerprint = WebValuesFingerprint(server)
     item("ServerSnapshot") = currentFingerprint
-    If currentFingerprint <> CStr(state("Baseline")) Then
+    item("Request") = WebRequestDisplayText(CStr(server("REQ_RMK")))
+    item("Values")("REQ_RMK") = server("REQ_RMK")
+    If Not WebPreviewBaselineMatches(server, CStr(state("Baseline")), item("Values")) Then
         item("Error") = "웹 내용이 마지막 확인 이후 바뀌었습니다. 요청번호 연결에서 현재 웹 내용을 확인한 뒤 기준값을 갱신하세요."
     ElseIf CStr(server("REQ_UID")) <> CStr(item("Values")("REQ_UID")) Then
         item("Error") = "이미 등록된 요청자는 변경할 수 없습니다. 기존 요청자를 유지하세요."
@@ -1092,7 +1108,7 @@ Private Function PreviewItemsSnapshot(ByVal items As Collection) As String
         value = CStr(item("SourceId")) & "|" & CStr(item("Row")) & "|" & _
                 CStr(item("GroupRow")) & "|" & CStr(item("Error"))
         output = output & Len(value) & ":" & value
-        For Each field In Array("GUBUN", "REQ_UID", "REQ_TIT", "REQ_RMK", "STS", "PGM_MD", "ACT_GUBUN", "ACT_UID", "PGM_NM", "PGM_ID", "ACT_DT_FR", "ACT_DT", "ACT_TIME")
+        For Each field In Array("GUBUN", "REQ_UID", "REQ_TIT", "REQ_RMK", "ACT_RMK", "STS", "PGM_MD", "ACT_GUBUN", "ACT_UID", "PGM_NM", "PGM_ID", "ACT_DT_FR", "ACT_DT", "ACT_TIME")
             If item("Values").Exists(CStr(field)) Then value = CStr(item("Values")(CStr(field))) Else value = vbNullString
             output = output & Len(value) & ":" & value
         Next field
@@ -1115,7 +1131,7 @@ Public Sub PreviewWebTasks(Optional ByVal showCompletionMessage As Boolean = Tru
     Dim ws As Worksheet, preview As Worksheet, item As Object, r As Long, i As Long, headers As Variant
     Dim requestNo As String, outcome As String, issue As String, periodFields As Variant, errorNumber As Long, errorText As String
     Dim session As Object, structureIssue As String, typeIssues As String, eventsEnabled As Boolean, wasProtected As Boolean
-    Dim selectedItems As Collection
+    Dim selectedItems As Collection, drafts As Object, draft As Variant
     eventsEnabled = Application.EnableEvents
     On Error GoTo Failed
     If mWebBusy Then Exit Sub
@@ -1139,17 +1155,20 @@ Public Sub PreviewWebTasks(Optional ByVal showCompletionMessage As Boolean = Tru
     RefreshWebTaskPeriods ws
     If wasProtected Then ApplyCalculatedColumnsProtection ws, GetLastDataRow(ws)
     Application.EnableEvents = eventsEnabled
+    Set drafts = CreateObject("Scripting.Dictionary")
+    If Not mPreviewItems Is Nothing And Not mPreviewSource Is Nothing Then
+        If ws Is mPreviewSource Then
+            If PreviewDecisionSnapshot(mPreviewItems) = mPreviewDecisionSnapshot Then _
+                Set drafts = WebRequestDrafts(mPreviewItems, False)
+        End If
+    End If
     Set mPreviewSource = ws
     Set selectedItems = BuildWebUploadItems(ws)
     Set mPreviewItems = New Collection
     For Each item In selectedItems
         If Len(structureIssue) > 0 Then item("Error") = structureIssue
         AssessWebItem item, session
-        If CStr(item("Operation")) = "변경 없음" And Len(CStr(item("Error"))) = 0 Then
-            CompleteWebUpdateSelection ws, item
-        Else
-            mPreviewItems.Add item
-        End If
+        mPreviewItems.Add item
     Next item
     mPreviewSnapshot = PreviewItemsSnapshot(BuildWebUploadItems(ws))
     mPreviewDecisionSnapshot = PreviewDecisionSnapshot(mPreviewItems)
@@ -1164,11 +1183,12 @@ Public Sub PreviewWebTasks(Optional ByVal showCompletionMessage As Boolean = Tru
     preview.Cells.Locked = True
     preview.Cells.Font.Name = "맑은 고딕"
     preview.Cells.Font.Size = 10
-    preview.Columns("E:I").NumberFormat = "@"
+    preview.Columns("F:J").NumberFormat = "@"
+    preview.Columns("C:E").NumberFormat = "@"
     preview.Rows(3).RowHeight = 21
     preview.Range("A1").Value2 = "프로젝트 실적 미리보기"
-    preview.Range("A2").Value2 = "원본: " & ws.Name & " / WEB UPDATE=Y인 업무의 신규·갱신을 이력으로 자동 판단합니다. 실행 후 원본 시트의 WEB UPDATE는 모두 N으로 초기화됩니다."
-    headers = Array("실행 구분", "원본 행", "제목", "요청/처리내용", "요청자", "처리구분", "진행상태", "모듈/업무", "처리자", "시작일", "종료일", "시간(분)", "확인 사항", "요청번호")
+    preview.Range("A2").Value2 = "원본: " & ws.Name & " / 노란색 D열에서 요청사항을 수정하세요. 변경 없음 행도 편집하면 갱신됩니다. 실행 후 WEB UPDATE는 모두 N으로 초기화됩니다."
+    headers = Array("실행 구분", "원본 행", "제목", "요청사항", "처리사항", "요청자", "처리구분", "진행상태", "모듈/업무", "처리자", "시작일", "종료일", "시간(분)", "확인 사항", "요청번호")
     periodFields = Array("ACT_DT_FR", "ACT_DT", "ACT_TIME")
     For i = 0 To UBound(headers)
         preview.Cells(4, i + 1).Value2 = headers(i)
@@ -1177,23 +1197,36 @@ Public Sub PreviewWebTasks(Optional ByVal showCompletionMessage As Boolean = Tru
     For Each item In mPreviewItems
         issue = CStr(item("Error"))
         preview.Cells(r, 1).Value2 = item("Operation")
-        preview.Cells(r, 14).NumberFormat = "@"
-        preview.Cells(r, 14).Value2 = item("RequestNo")
+        preview.Cells(r, 15).NumberFormat = "@"
+        preview.Cells(r, 15).Value2 = item("RequestNo")
         preview.Cells(r, 2).Value2 = item("Row")
         preview.Cells(r, 3).Value2 = Left$(CStr(item("Title")), 32767)
-        preview.Cells(r, 4).Value2 = Left$(CStr(item("Body")), 32767)
+        If item.Exists("Request") Then
+            With preview.Cells(r, 4)
+                .Value2 = Left$(CStr(item("Request")), 32767)
+                If WebRequestEditable(item) Then
+                    .Locked = False
+                    .Interior.Color = RGB(255, 247, 194)
+                    If drafts.Exists(CStr(item("SourceId"))) Then
+                        draft = drafts(CStr(item("SourceId")))
+                        If draft(0) = item("RequestNo") And draft(1) = item("ServerSnapshot") Then .Value2 = draft(2)
+                    End If
+                End If
+            End With
+        End If
+        preview.Cells(r, 5).Value2 = Left$(CStr(item("Body")), 32767)
         If CLng(item("Row")) >= DATA_START_ROW Then
-            preview.Cells(r, 5).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_REQUESTER).Value2
-            preview.Cells(r, 6).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_ACTION).Value2
-            preview.Cells(r, 7).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_STATUS).Value2
-            preview.Cells(r, 8).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_MODULE).Value2
-            preview.Cells(r, 9).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_HANDLER).Value2
+            preview.Cells(r, 6).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_REQUESTER).Value2
+            preview.Cells(r, 7).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_ACTION).Value2
+            preview.Cells(r, 8).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_STATUS).Value2
+            preview.Cells(r, 9).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_MODULE).Value2
+            preview.Cells(r, 10).Value2 = ws.Cells(CLng(item("Row")), COL_WEB_HANDLER).Value2
         End If
         For i = 0 To 2
-            If item("Values").Exists(CStr(periodFields(i))) Then preview.Cells(r, 10 + i).Value2 = item("Values")(CStr(periodFields(i)))
+            If item("Values").Exists(CStr(periodFields(i))) Then preview.Cells(r, 11 + i).Value2 = item("Values")(CStr(periodFields(i)))
         Next i
-        preview.Cells(r, 13).Value2 = issue
-        If Len(issue) > 0 Then preview.Range(preview.Cells(r, 1), preview.Cells(r, 14)).Interior.Color = RGB(255, 239, 224)
+        preview.Cells(r, 14).Value2 = issue
+        If Len(issue) > 0 Then preview.Range(preview.Cells(r, 1), preview.Cells(r, 15)).Interior.Color = RGB(255, 239, 224)
         r = r + 1
     Next item
     If mPreviewItems.Count = 0 Then preview.Range("A5").Value2 = "처리할 업무가 없습니다. 메인 시트에서 대상 행의 WEB UPDATE를 Y로 선택하세요."
@@ -1202,14 +1235,15 @@ Public Sub PreviewWebTasks(Optional ByVal showCompletionMessage As Boolean = Tru
     preview.Columns("A").ColumnWidth = 14
     preview.Columns("B").ColumnWidth = 9
     preview.Columns("C").ColumnWidth = 46
-    preview.Columns("D").ColumnWidth = 70
-    preview.Columns("E:I").ColumnWidth = 22
-    preview.Columns("E:I").NumberFormat = "@"
-    preview.Columns("J:L").ColumnWidth = 13
-    preview.Columns("M").ColumnWidth = 55
-    preview.Columns("N").ColumnWidth = 20
-    preview.Range("C5:M" & Application.Max(5, r - 1)).WrapText = True
-    preview.Range("A5:M" & Application.Max(5, r - 1)).VerticalAlignment = xlTop
+    preview.Columns("D").ColumnWidth = 46
+    preview.Columns("E").ColumnWidth = 70
+    preview.Columns("F:J").ColumnWidth = 22
+    preview.Columns("F:J").NumberFormat = "@"
+    preview.Columns("K:M").ColumnWidth = 13
+    preview.Columns("N").ColumnWidth = 55
+    preview.Columns("O").ColumnWidth = 20
+    preview.Range("C5:N" & Application.Max(5, r - 1)).WrapText = True
+    preview.Range("A5:N" & Application.Max(5, r - 1)).VerticalAlignment = xlTop
     preview.Rows("5:" & Application.Max(5, r - 1)).AutoFit
     AddWebButton preview, "btnWebUploadPreview", "등록·갱신 실행", "UploadWebTasks", preview.Range("A3").Left, preview.Range("A3").Top, 105
     AddWebButton preview, "btnWebPreviewRefresh", "미리보기 갱신", "PreviewWebTasks", preview.Range("C3").Left, preview.Range("C3").Top, 112
@@ -1344,6 +1378,7 @@ Public Sub UploadWebTasks(Optional ByVal showCompletionMessage As Boolean = True
     Dim currentItems As Collection, item As Object, session As Object, form As Object, result As Object
     Dim requestNo As String, previous As String, count As Long, skipped As Long, outcome As String
     Dim eventsEnabled As Boolean, currentStarted As Boolean, errorText As String, errorNumber As Long
+    Dim registrationValues As Object
     Dim operation As String, state As Object, confirmedValues As Object, structureIssue As String, typeIssues As String, sourceProtected As Boolean, eligible As Long
     Dim newIssue As String, executionAccepted As Boolean, selectionsReset As Boolean
     If mWebBusy Then Exit Sub
@@ -1374,6 +1409,7 @@ Public Sub UploadWebTasks(Optional ByVal showCompletionMessage As Boolean = True
     Next item
     If PreviewDecisionSnapshot(currentItems) <> mPreviewDecisionSnapshot Then _
         Err.Raise vbObjectError + 2607, , "이력 또는 웹 내용이 미리보기 이후 바뀌었습니다. 미리보기를 갱신하세요."
+    ApplyWebRequestEdits currentItems
     Set mPreviewItems = currentItems
     For Each item In mPreviewItems
         operation = CStr(item("Operation"))
@@ -1403,13 +1439,14 @@ Public Sub UploadWebTasks(Optional ByVal showCompletionMessage As Boolean = True
                 If Len(newIssue) > 0 Then Err.Raise vbObjectError + 2607, , newIssue
                 Set form = WebLoadRegistration(session)
                 requestNo = CStr(form("RequestNo"))
-                RecordWebOutcome item, "등록 시작", requestNo, "저장 결과 확인 중"
+                Set registrationValues = WebRegistrationValues(item)
+                RecordWebOutcome item, "등록 시작", requestNo, "일반 텍스트 저장 결과 확인 중", "등록", registrationValues
             Else
                 If Len(requestNo) = 0 Or requestNo <> CStr(item("RequestNo")) Then _
                     Err.Raise vbObjectError + 2607, , "미리보기 이후 요청번호 연결이 바뀌었습니다. 미리보기를 갱신하세요."
                 Set form = WebLoadExisting(session, requestNo)
                 If WebValuesFingerprint(form("Values")) <> CStr(item("ServerSnapshot")) Or _
-                   WebValuesFingerprint(form("Values")) <> CStr(state("Baseline")) Then _
+                   Not WebPreviewBaselineMatches(form("Values"), CStr(state("Baseline")), item("Values")) Then _
                     Err.Raise vbObjectError + 2607, , "미리보기 이후 웹 내용이 바뀌었습니다. 다시 확인하세요: " & requestNo
                 RecordWebOutcome item, "갱신 시작", requestNo, "기존 요청번호로 저장 결과 확인 중", "갱신"
             End If
@@ -1417,7 +1454,23 @@ Public Sub UploadWebTasks(Optional ByVal showCompletionMessage As Boolean = True
                 SaveWebJournal
                 currentStarted = True
                 If operation = "신규" Then
-                    Set result = WebPostRegistration(session, form, item("Values"))
+                    Set result = WebPostRegistration(session, form, registrationValues)
+                    If CStr(result("Outcome")) = "success" Then
+                        registrationValues("ACT_RMK") = registrationValues("REQ_RMK")
+                        ' A separate web note must never become an approved baseline on first read.
+                        If result.Exists("InitialProcessing") Then
+                            If Len(CStr(result("InitialProcessing"))) = 0 Or CStr(result("InitialProcessing")) = CStr(item("Values")("ACT_RMK")) Then _
+                                registrationValues("ACT_RMK") = result("InitialProcessing")
+                        End If
+                        requestNo = CStr(result("RequestNo"))
+                        RecordWebOutcome item, "등록완료", requestNo, "요청사항 등록 확인. 처리사항 저장 전입니다.", "등록", registrationValues
+                        operation = "갱신"
+                        SaveWebJournal
+                        RecordWebOutcome item, "갱신 시작", requestNo, "처리사항에 하위 업무와 수정 내용 저장 중", operation
+                        SaveWebJournal
+                        Set result = FormatNewWebRequest(session, requestNo, registrationValues, item("Values"))
+                        result("Message") = "신규 등록 완료. 처리사항 저장 결과 - " & CStr(result("Message"))
+                    End If
                 Else
                     Set result = WebPostUpdate(session, form, item("Values"))
                 End If
@@ -1429,6 +1482,7 @@ Public Sub UploadWebTasks(Optional ByVal showCompletionMessage As Boolean = True
                 End Select
                 Set confirmedValues = Nothing
                 If result.Exists("Values") Then Set confirmedValues = result("Values")
+                If operation = "신규" Then Set confirmedValues = registrationValues
                 RecordWebOutcome item, outcome, CStr(result("RequestNo")), CStr(result("Message")), IIf(operation = "신규", "등록", "갱신"), confirmedValues
                 SaveWebJournal
                 currentStarted = False
@@ -1455,7 +1509,7 @@ Failed:
     On Error Resume Next
     If sourceProtected And Not mPreviewSource Is Nothing Then ApplyCalculatedColumnsProtection mPreviewSource, GetLastDataRow(mPreviewSource)
     If currentStarted Then
-        RecordWebOutcome item, IIf(operation = "신규", "결과 미확인", "갱신 결과 미확인"), requestNo, "전송 후 결과를 확인하지 못했습니다. 웹에서 먼저 확인하세요.", IIf(operation = "신규", "등록", "갱신")
+        RecordWebOutcome item, IIf(operation = "신규", "결과 미확인", "갱신 결과 미확인"), requestNo, "전송 후 결과를 확인하지 못했습니다. 웹에서 먼저 확인하세요. 오류 " & CStr(errorNumber), IIf(operation = "신규", "등록", "갱신")
         SaveWebJournal
     End If
     If executionAccepted Then
@@ -1469,7 +1523,7 @@ Failed:
     If selectionsReset Then PreviewWebTasks False
     On Error GoTo 0
     If showCompletionMessage Then
-        MsgBox errorText, vbExclamation, "웹등록"
+        MsgBox operation & " 오류 " & CStr(errorNumber) & vbCrLf & errorText, vbExclamation, "웹등록"
     Else
         Err.Raise errorNumber, "UploadWebTasks", errorText
     End If
@@ -1615,7 +1669,8 @@ Private Function WebManagedFieldTitle(ByVal field As String) As String
         Case "GUBUN": WebManagedFieldTitle = "요청구분"
         Case "REQ_UID": WebManagedFieldTitle = "요청자 ID"
         Case "REQ_TIT": WebManagedFieldTitle = "제목"
-        Case "REQ_RMK": WebManagedFieldTitle = "요청 내용"
+        Case "REQ_RMK": WebManagedFieldTitle = "요청사항"
+        Case "ACT_RMK": WebManagedFieldTitle = "처리사항"
         Case "STS": WebManagedFieldTitle = "진행상태"
         Case "PGM_MD": WebManagedFieldTitle = "모듈/업무"
         Case "ACT_GUBUN": WebManagedFieldTitle = "처리구분"
@@ -1695,4 +1750,163 @@ Public Sub ConfirmWebAttemptUnregistered(ByVal ws As Worksheet, ByVal rowNum As 
     Set mPreviewSource = ws
     RecordWebOutcome item, "미등록 확인", "", "사용자가 웹 목록을 직접 확인하여 미등록으로 확정", "확인"
     SaveWebJournal
+End Sub
+
+Private Sub FinishWebDeletion(ByVal ws As Worksheet, ByVal item As Object, ByVal requestNo As String, ByVal detail As String)
+    Dim current As Object
+    Set current = WebTaskState(CStr(item("SourceId")))
+    If CStr(current("RequestNo")) <> requestNo Or (Len(requestNo) = 0 And current("Outcome") <> "이력 삭제") Then _
+        Err.Raise vbObjectError + 2612, , "선택한 업무의 연결 상태가 달라졌습니다."
+    Set mPreviewSource = ws
+    RecordWebOutcome item, "삭제완료", requestNo, detail, "삭제"
+    CompleteWebUpdateSelection ws, item
+    ResetWebPreviewAfterMigration "웹 등록을 정리했습니다. 다시 등록하려면 WEB UPDATE를 Y로 선택하고 미리보기를 만드세요."
+End Sub
+
+Public Sub DeleteSelectedWebRequest()
+    Dim item As Object, ws As Worksheet, state As Object, server As Object, session As Object
+    Dim requestNo As String, sourceId As String, account As String, prompt As String, detail As String
+    Dim events As Boolean, listed As Boolean, failure As String, started As Boolean
+    If mWebBusy Then Exit Sub
+    events = Application.EnableEvents
+    On Error GoTo Failed
+    If Not ActiveWorkbook Is ThisWorkbook Or ThisWorkbook.ReadOnly Or Len(ThisWorkbook.Path) = 0 Then _
+        Err.Raise vbObjectError + 2612, , "저장 가능한 업무 파일에서 실행하세요."
+    If ActiveSheet.Name <> WEB_CONFIG_SHEET_NAME Or mConfigTaskSheet Is Nothing Then _
+        Err.Raise vbObjectError + 2612, , "메인 시트에서 업무를 선택하고 웹 설정 버튼으로 여세요."
+    If Not mConfigTaskSheet.Parent Is ThisWorkbook Then Err.Raise vbObjectError + 2612, , "다른 파일의 업무입니다."
+    If mConfigTaskRow < DATA_START_ROW Or Len(mDeleteTaskId) = 0 Then Err.Raise vbObjectError + 2612, , "업무 행을 선택하고 웹 설정을 다시 여세요."
+    If GetWebTaskId(mConfigTaskSheet, mConfigTaskRow) <> mDeleteTaskId Then Err.Raise vbObjectError + 2612, , "선택한 업무 위치가 달라졌습니다."
+    Application.EnableEvents = False
+    mWebBusy = True
+    Set ws = mConfigTaskSheet
+    Set item = BuildWebItemForRow(ws, mConfigTaskRow)
+    sourceId = CStr(item("SourceId"))
+    If Len(sourceId) = 0 Or FindWebTaskRow(ws, sourceId) <> CLng(item("Row")) Then Err.Raise vbObjectError + 2612, , "업무 ID를 확인하세요."
+    If Len(CStr(item("Error"))) > 0 Then Err.Raise vbObjectError + 2612, , CStr(item("Error"))
+    failure = WebTaskStructureIssue(ws)
+    If Len(failure) > 0 Then Err.Raise vbObjectError + 2612, , failure
+    Set state = WebTaskState(sourceId)
+    requestNo = CStr(state("RequestNo"))
+    account = Trim$(CStr(ThisWorkbook.Worksheets(WEB_CONFIG_SHEET_NAME).Range("B3").Value2))
+    If Len(CStr(state("PendingNo"))) > 0 Or (WebStateUnresolved(state) And state("Outcome") <> "삭제 확인 필요") Then _
+        Err.Raise vbObjectError + 2612, , "미확인 전송이 있습니다. 선택행 전송결과 확인을 먼저 실행하세요."
+    prompt = ws.Name & " " & item("Row") & "행부터 " & GetTaskSubtreeEndRow(ws, CLng(item("Row")), GetLastDataRow(ws)) & "행까지 한 건" & vbCrLf & _
+             Left$(CStr(item("Title")), 140) & vbCrLf & WebCurrentSite() & vbCrLf
+    If Len(requestNo) = 0 Then
+        If state("Outcome") <> "이력 삭제" Then Err.Raise vbObjectError + 2612, , "삭제할 웹 연결이 없습니다."
+    Else
+        If account <> CStr(state("Account")) Or WebRequestAlreadyLinked(sourceId, requestNo) Then _
+            Err.Raise vbObjectError + 2612, , "연결 계정 또는 다른 업무의 요청번호를 확인하세요."
+        prompt = prompt & "요청번호 " & requestNo & vbCrLf
+        Set session = OpenConfiguredWebSession()
+        listed = WebDeleteListed(session, requestNo, account, CStr(item("Values")("ACT_DT_FR")))
+        If listed Then
+            Set server = WebReadExistingValues(session, requestNo)
+            If Not WebBaselineMatches(server, CStr(state("Baseline")), item("Values")) Or server("REQ_TIT") <> item("Title") Then _
+                Err.Raise vbObjectError + 2612, , "웹 내용 또는 제목이 달라 삭제하지 않았습니다. 요청번호 연결에서 내용을 대조하세요."
+            If state("Outcome") = "삭제 확인 필요" Then prompt = prompt & "이전 삭제가 확인되지 않았고 현재 목록에 남아 있습니다." & vbCrLf
+            If MsgBox(prompt & "웹 실적을 삭제하고 엑셀 연결을 해제하시겠습니까?" & vbCrLf & _
+                      "웹에서 복구하기 어려울 수 있습니다. 엑셀 업무는 유지하고 파일을 저장합니다.", _
+                      vbYesNo + vbExclamation + vbDefaultButton2, "웹 실적 삭제") <> vbYes Then GoTo Done
+            Set mPreviewSource = ws
+            RecordWebOutcome item, "삭제 확인 필요", requestNo, "삭제 요청 전 기록. 웹 목록에서 결과 확인 필요", "삭제"
+            Set mPreviewItems = Nothing
+            SaveWebJournal
+            started = True
+            WebDeleteListedRequest session, requestNo, account, server
+            detail = "웹 삭제 후 처리등록 목록에서 요청번호가 사라짐"
+        End If
+    End If
+    If Not listed Then
+        If MsgBox(prompt & "웹에서 이 업무를 이미 삭제한 사실을 직접 확인하셨습니까?" & vbCrLf & _
+                  "웹에는 삭제 요청을 보내지 않습니다. 엑셀 연결만 해제하고 저장합니다." & vbCrLf & _
+                  "웹에 남아 있으면 재등록 시 중복됩니다.", vbYesNo + vbQuestion + vbDefaultButton2, "웹에서 이미 삭제한 업무 정리") <> vbYes Then GoTo Done
+        detail = "사용자가 웹에서 삭제했음을 직접 확인하여 연결 정리"
+    End If
+    FinishWebDeletion ws, item, requestNo, detail
+    SaveWebJournal
+    MsgBox detail & vbCrLf & "다시 등록하려면 WEB UPDATE를 Y로 선택하세요.", vbInformation
+Done:
+    mWebBusy = False
+    Application.EnableEvents = events
+    Exit Sub
+Failed:
+    failure = Err.Description
+    If started Then failure = failure & vbCrLf & "웹 목록과 엑셀 저장 상태를 확인하세요. 자동 재시도하지 않습니다."
+    MsgBox failure, vbExclamation, "웹 실적 삭제 확인"
+    Resume Done
+End Sub
+
+Private Function FormatNewWebRequest(ByVal session As Object, ByVal requestNo As String, _
+                                     ByVal registered As Object, ByVal desired As Object) As Object
+    Dim form As Object, changes As Object, result As Object
+    On Error GoTo ReadFailed
+    Set form = WebLoadExisting(session, requestNo)
+    If CStr(form("RequestNo")) <> requestNo Or WebValuesFingerprint(form("Values")) <> WebValuesFingerprint(registered) Then GoTo ReadFailed
+    On Error GoTo 0
+    Set changes = CreateObject("Scripting.Dictionary")
+    If CStr(registered("REQ_RMK")) <> CStr(desired("REQ_RMK")) Then changes.Add "REQ_RMK", desired("REQ_RMK")
+    changes.Add "ACT_RMK", desired("ACT_RMK")
+    Set FormatNewWebRequest = WebPostUpdate(session, form, changes)
+    Exit Function
+ReadFailed:
+    Set result = CreateObject("Scripting.Dictionary")
+    result.Add "Outcome", "failed"
+    result.Add "RequestNo", requestNo
+    result.Add "Message", "등록 내용이 다르거나 웹에 별도 처리사항이 있어 갱신하지 않았습니다. 웹 상세를 확인하세요."
+    Set FormatNewWebRequest = result
+End Function
+
+Private Function WebRequestEditable(ByVal item As Object) As Boolean
+    If Len(CStr(item("Error"))) > 0 Or Not item.Exists("Request") Then Exit Function
+    If Len(CStr(item("Request"))) > 32767 Then Exit Function
+    Select Case CStr(item("Operation"))
+        Case "신규", "갱신", "변경 없음": WebRequestEditable = True
+    End Select
+End Function
+
+Private Function WebRequestDrafts(ByVal items As Collection, ByVal validate As Boolean) As Object
+    Dim drafts As Object, preview As Worksheet, item As Object, r As Long, cell As Range
+    Dim value As String, original As String, problem As String
+    Set drafts = CreateObject("Scripting.Dictionary")
+    Set WebRequestDrafts = drafts
+    If items.Count = 0 Then Exit Function
+    Set preview = ThisWorkbook.Worksheets(WEB_PREVIEW_SHEET_NAME)
+    r = 4
+    For Each item In items
+        r = r + 1
+        If WebRequestEditable(item) Then
+            Set cell = preview.Cells(r, 4)
+            problem = ""
+            If cell.HasFormula Or IsError(cell.Value2) Then
+                problem = "수식 대신 요청사항을 텍스트로 입력하세요."
+            ElseIf CStr(preview.Cells(r, 2).Value2) <> CStr(item("Row")) Or _
+                   CStr(preview.Cells(r, 15).Value2) <> CStr(item("RequestNo")) Then
+                problem = "원본 행 또는 요청번호가 다릅니다. 미리보기를 갱신하세요."
+            Else
+                value = Replace(Replace(CStr(cell.Value2), vbCrLf, vbLf), vbCr, vbLf)
+                original = Replace(Replace(CStr(item("Request")), vbCrLf, vbLf), vbCr, vbLf)
+                If Len(Trim$(Replace(Replace(Replace(value, vbLf, ""), vbTab, ""), ChrW(160), " "))) = 0 Then
+                    problem = "요청사항을 입력하세요."
+                ElseIf StrComp(value, original, vbBinaryCompare) <> 0 Then
+                    drafts.Add CStr(item("SourceId")), Array(item("RequestNo"), item("ServerSnapshot"), value)
+                End If
+            End If
+            If validate And Len(problem) > 0 Then Err.Raise vbObjectError + 2607, , "D" & r & " " & problem
+        End If
+    Next item
+End Function
+
+Private Sub ApplyWebRequestEdits(ByVal items As Collection)
+    Dim drafts As Object, item As Object, draft As Variant
+    Set drafts = WebRequestDrafts(items, True)
+    For Each item In items
+        If drafts.Exists(CStr(item("SourceId"))) And WebRequestEditable(item) Then
+            draft = drafts(CStr(item("SourceId")))
+            item("Request") = Replace(CStr(draft(2)), vbLf, vbCrLf)
+            item("Values")("REQ_RMK") = WebIndentedBody(CStr(item("Request")))
+            If item("Operation") = "변경 없음" Then item("Operation") = "갱신"
+        End If
+    Next item
 End Sub
