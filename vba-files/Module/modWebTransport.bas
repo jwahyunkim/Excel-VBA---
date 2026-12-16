@@ -537,6 +537,7 @@ End Function
 
 Public Function WebPostRegistration(ByVal session As Object, ByVal form As Object, ByVal values As Object) As Object
     Dim fresh As Object, fields As Object, options As Object, response As Object, readback As Object
+    Dim diagnostic As String, confirmed As Object
     Dim key As Variant, candidates As Object, requestNo As Variant, posted As Boolean, message As String, candidateNo As String
     On Error GoTo Failed
     ' The caller journals this exact form's candidate number before POST.
@@ -579,25 +580,29 @@ Public Function WebPostRegistration(ByVal session As Object, ByVal form As Objec
     fresh("Consumed") = True
     posted = True
     Set response = WebHttpRequest(session, "POST", CStr(fresh("Action")), WebFormEncode(fields))
+    diagnostic = "등록 HTTP " & CStr(response("Status"))
     Set readback = WebParseRegistrationHtml(CStr(response("Html")), CStr(response("Url")))
     If Len(CStr(readback("RequestNo"))) > 0 Then candidates(CStr(readback("RequestNo"))) = True
     For Each requestNo In candidates.Keys
         If Len(WebMatch(CStr(requestNo), "^(RQ[0-9]+)$")) > 0 Then
             Set response = WebHttpRequest(session, "GET", WebResolveUrl(CStr(session("BaseUrl")), "C0/c0200_02.aspx?REQ_NO=" & WebEncodeValue(CStr(requestNo))))
+            diagnostic = diagnostic & " / " & CStr(requestNo) & " 상세 HTTP " & CStr(response("Status"))
             If CLng(response("Status")) = 200 Then
                 Set readback = WebParseRegistrationHtml(CStr(response("Html")), CStr(response("Url")))
                 If WebReadbackMatches(readback, values, CStr(requestNo)) Then
-                    Set WebPostRegistration = WebOutcome("success", "웹 상세 화면에서 등록 내용을 확인했습니다.", CStr(requestNo))
+                    Set confirmed = WebOutcome("success", "웹 상세 화면에서 등록 내용을 확인했습니다.", CStr(requestNo))
+                    If readback("DisplayValues").Exists("ACT_RMK") Then confirmed.Add "InitialProcessing", CStr(readback("DisplayValues")("ACT_RMK"))
+                    Set WebPostRegistration = confirmed
                     Exit Function
                 End If
             End If
         End If
     Next requestNo
-    Set WebPostRegistration = WebOutcome("unknown", "등록 결과를 확인하지 못했습니다. 웹 요청내역에서 확인한 뒤 다시 처리하세요.", candidateNo)
+    Set WebPostRegistration = WebOutcome("unknown", "등록 결과를 확인하지 못했습니다. 웹 요청내역을 확인하세요. " & diagnostic, candidateNo)
     Exit Function
 Failed:
     If posted Then
-        Set WebPostRegistration = WebOutcome("unknown", "전송 후 등록 결과를 확인하지 못했습니다. 자동으로 재전송하지 않습니다.", candidateNo)
+        Set WebPostRegistration = WebOutcome("unknown", "전송 후 등록 결과를 확인하지 못했습니다. 자동으로 재전송하지 않습니다. " & diagnostic, candidateNo)
     Else
         message = Err.Description
         If Len(message) = 0 Then message = "등록 전 입력값 또는 웹 연결을 확인하세요."
@@ -607,7 +612,7 @@ End Function
 
 Private Function WebManagedFields() As Variant
     WebManagedFields = Array("GUBUN", "REQ_UID", "REQ_TIT", "REQ_RMK", "STS", "PGM_MD", "PGM_NM", "PGM_ID", _
-        "ACT_GUBUN", "ACT_UID", "ACT_DT_FR", "ACT_DT", "ACT_TIME")
+        "ACT_GUBUN", "ACT_UID", "ACT_DT_FR", "ACT_DT", "ACT_TIME", "ACT_RMK")
 End Function
 
 Private Function WebCopyDictionary(ByVal source As Object) As Object
@@ -633,6 +638,10 @@ End Function
 ' The list link in c0210_in.aspx is c0200.aspx; its detail is c0200_02.aspx.
 ' REQ_UID is a span on that page: it is an identity check, never a writable field.
 Public Function WebLoadExisting(ByVal session As Object, ByVal requestNo As String) As Object
+    Set WebLoadExisting = WebLoadDetail(session, requestNo, False)
+End Function
+
+Private Function WebLoadDetail(ByVal session As Object, ByVal requestNo As String, ByVal afterSave As Boolean) As Object
     Dim response As Object, form As Object, values As Object, url As String
     If Len(WebMatch(requestNo, "^(RQ[0-9]+)$")) = 0 Then _
         Err.Raise WEB_ERROR, "modWebTransport", "웹 요청번호 형식이 올바르지 않습니다."
@@ -650,7 +659,7 @@ Public Function WebLoadExisting(ByVal session As Object, ByVal requestNo As Stri
        WebMatch(CStr(form("Html")), "\bid\s*=\s*[""'](btnSave)[""']") <> "btnSave" Then _
         Err.Raise WEB_ERROR, "modWebTransport", "기존 실적 저장 버튼을 확인하지 못했습니다."
     Set values = WebValuesFromExisting(form)
-    If CStr(values("GUBUN")) <> "PJT" Then _
+    If CStr(values("GUBUN")) <> "PJT" And Not (afterSave And Len(CStr(values("GUBUN"))) = 0) Then _
         Err.Raise WEB_ERROR, "modWebTransport", "프로젝트 실적만 갱신할 수 있습니다."
     If form("Fields").Exists("seqNum") Then
         If CStr(form("Fields")("seqNum")) <> requestNo Then _
@@ -660,7 +669,7 @@ Public Function WebLoadExisting(ByVal session As Object, ByVal requestNo As Stri
     form.Add "Kind", "Existing"
     form.Add "LoadedAt", Now
     form.Add "Consumed", False
-    Set WebLoadExisting = form
+    Set WebLoadDetail = form
 End Function
 
 Public Function WebReadExistingValues(ByVal session As Object, ByVal requestNo As String) As Object
@@ -713,7 +722,8 @@ Private Function WebPostExistingStep(ByVal session As Object, ByVal form As Obje
             fields(CStr(key)) = CStr(expected(key))
         End If
     Next key
-    ' ACT_RMK, web-only acceptance/planning/remarks and upload keys remain as read.
+    ' Keep the project selection on both tabs and retain unrelated web-only values.
+    fields("GUBUN") = expected("GUBUN")
     fields("REQ_RMK") = WebComponentEncode(CStr(fields("REQ_RMK")))
     fields("ACT_RMK") = WebComponentEncode(CStr(fields("ACT_RMK")))
     ' ASP.NET omits __EVENTTARGET for this WinHTTP user agent although the
@@ -726,7 +736,7 @@ Private Function WebPostExistingStep(ByVal session As Object, ByVal form As Obje
     fields("__EVENTARGUMENT") = ""
     session("LastUrl") = form("Url")
     Set response = WebHttpRequest(session, "POST", CStr(form("Action")), WebFormEncode(fields))
-    Set WebPostExistingStep = WebLoadExisting(session, CStr(form("RequestNo")))
+    Set WebPostExistingStep = WebLoadDetail(session, CStr(form("RequestNo")), True)
 End Function
 
 Private Function WebClassifyUpdate(ByVal requestNo As String, ByVal baseline As Object, ByVal expected As Object, _
@@ -814,6 +824,17 @@ Public Function WebPostUpdate(ByVal session As Object, ByVal form As Object, ByV
         posted = True
         Set fresh = WebPostExistingStep(session, fresh, expected, True)
         Set actual = fresh("Values")
+        ' Some request saves clear GUBUN. Only continue on this verified PJT transaction.
+        If Len(CStr(actual("GUBUN"))) = 0 And CStr(baseline("GUBUN")) = "PJT" Then
+            If fresh("Options").Exists("GUBUN") Then
+                If fresh("Options")("GUBUN").Exists("PJT") Then
+                    phaseExpected("GUBUN") = ""
+                    processingChanged = True
+                End If
+            End If
+        End If
+        If WebNormalizeText(CStr(actual("ACT_RMK"))) = WebNormalizeText(CStr(expected("ACT_RMK"))) Then _
+            phaseExpected("ACT_RMK") = actual("ACT_RMK")
         If Not WebSameValues(actual, phaseExpected) Then
             Set WebPostUpdate = WebClassifyUpdate(requestNo, baseline, expected, actual)
             Exit Function
@@ -831,12 +852,7 @@ Failed:
     If posted Then
         ' One GET can establish what persisted even when the POST response was lost.
         ' Never repeat a POST, and never assume a two-tab save was atomic.
-        On Error Resume Next
-        Err.Clear
-        Set fresh = WebLoadExisting(session, requestNo)
-        If Err.Number = 0 Then Set actual = fresh("Values")
-        Err.Clear
-        On Error GoTo 0
+        Set actual = WebReadAfterSave(session, requestNo)
         Set WebPostUpdate = WebClassifyUpdate(requestNo, baseline, expected, actual)
     Else
         If Len(message) = 0 Then message = "갱신 전 입력값 또는 웹 연결을 확인하세요."
@@ -907,4 +923,89 @@ Public Function WebUnprotectSecret(ByVal value As String) As String
 Failed:
     If dataOut.pbData <> 0 Then LocalFree dataOut.pbData
     Err.Raise WEB_ERROR, "modWebTransport", "저장된 비밀번호를 읽지 못했습니다. 이 Windows 사용자로 비밀번호를 다시 설정하세요."
+End Function
+
+Private Function WebProcessingListPage(ByVal session As Object, ByVal account As String, ByVal firstDay As String, ByVal lastDay As String) As String
+    Dim url As String, response As Object, page As String
+    url = WebResolveUrl(CStr(session("BaseUrl")), "C0/c0200_01.aspx?CON1=&GUB1=%25&GUB2=%25&GUB3=" & WebEncodeValue(account) & _
+          "&FR_DT=" & firstDay & "&TO_DT=" & lastDay & "&GUBUN=%25&FR_DT_ACT=" & firstDay & "&TO_DT_ACT=" & lastDay & "&ynREQ_DT=Y&ynACT_DT=N&S_FLAG=S1")
+    Set response = WebHttpRequest(session, "GET", url, "", False)
+    page = CStr(response("Html"))
+    If CLng(response("Status")) <> 200 Or InStr(page, "id=""tblmain""") = 0 Or InStr(page, ">요청번호</th>") = 0 Or _
+       InStr(page, "</table>") = 0 Or InStr(page, "</form>") = 0 Or InStr(page, "Login1$Password") > 0 Then _
+        Err.Raise WEB_ERROR, , "처리등록 목록을 확인할 수 없습니다. 연결을 유지합니다."
+    WebProcessingListPage = page
+End Function
+
+' Use the same dated processing list and delete action as the site's row button.
+Public Function WebDeleteListed(ByVal session As Object, ByVal requestNo As String, ByVal account As String, Optional ByVal workDate As String = "") As Boolean
+    Dim stamp As String, url As String, page As String, response As Object, link As String
+    If Not requestNo Like "RQ############" Or Len(Trim$(account)) = 0 Then _
+        Err.Raise WEB_ERROR, , "삭제할 요청번호 또는 계정이 올바르지 않습니다."
+    stamp = Mid$(requestNo, 3, 4) & "-" & Mid$(requestNo, 7, 2) & "-" & Mid$(requestNo, 9, 2)
+    If Not (workDate Like "####-##-##") Or Not IsDate(workDate) Then workDate = stamp
+    page = WebProcessingListPage(session, account, workDate, workDate)
+    If workDate <> stamp And InStr(1, page, requestNo, vbTextCompare) = 0 Then
+        If workDate < stamp Then
+            page = WebProcessingListPage(session, account, workDate, stamp)
+        Else
+            page = WebProcessingListPage(session, account, stamp, workDate)
+        End If
+    End If
+    If InStr(1, page, requestNo, vbTextCompare) = 0 Then
+        ' A filtered-out row can still exist. Never release a readable record.
+        url = WebResolveUrl(CStr(session("BaseUrl")), "C0/c0200_02.aspx?REQ_NO=" & requestNo)
+        Set response = WebHttpRequest(session, "GET", url, "", False)
+        If CLng(response("Status")) <> 200 Then Err.Raise WEB_ERROR, , "상세 조회에 실패했습니다. 연결을 유지합니다."
+        Dim emptyForm As Object, fields As Object
+        Set emptyForm = WebParseRegistrationHtml(CStr(response("Html")), url)
+        Set fields = emptyForm("DisplayValues")
+        If Not fields.Exists("REQ_TIT") Or Not fields.Exists("REQ_RMK") Or Not fields.Exists("seqNum") Then _
+            Err.Raise WEB_ERROR, , "상세 양식을 확인할 수 없습니다. 연결을 유지합니다."
+        If CStr(fields("seqNum")) <> requestNo Or Len(CStr(emptyForm("RequestNo"))) > 0 Or _
+           Len(CStr(fields("REQ_TIT"))) > 0 Or Len(CStr(fields("REQ_RMK"))) > 0 Or Len(CStr(fields("REQ_UID"))) > 0 Then _
+            Err.Raise WEB_ERROR, , "목록과 상세 화면이 일치하지 않습니다. 연결을 유지합니다."
+        Exit Function
+    End If
+    link = WebMatch(page, "href\s*=\s*""Javascript:wf_DelReq\(\s*'(" & requestNo & ")'\s*\);?""")
+    If link <> requestNo Or InStr(page, "class=""req_no"">" & requestNo & "</span>") = 0 Then _
+        Err.Raise WEB_ERROR, , "일치하는 삭제 버튼이 없습니다. 웹에서 권한과 요청번호를 확인하세요."
+    WebDeleteListed = True
+End Function
+
+Public Sub WebDeleteListedRequest(ByVal session As Object, ByVal requestNo As String, ByVal account As String, ByVal expected As Object)
+    Dim url As String, response As Object, current As Object
+    If Not WebDeleteListed(session, requestNo, account, CStr(expected("ACT_DT_FR"))) Then Err.Raise WEB_ERROR, , "삭제 직전 목록에서 요청을 찾지 못했습니다."
+    Set current = WebReadExistingValues(session, requestNo)
+    If Not WebSameValues(current, expected) Then Err.Raise WEB_ERROR, , "확인 중 웹 내용이 변경되어 삭제하지 않았습니다."
+    url = WebResolveUrl(CStr(session("BaseUrl")), "BizPage/c0Biz.aspx?SP=TGS_WEB_USP_C0100_DEL&REQ_NO=" & requestNo)
+    Set response = WebHttpRequest(session, "GET", url, "", False)
+    If CLng(response("Status")) <> 200 Then Err.Raise WEB_ERROR, , "웹 삭제 응답을 확인할 수 없습니다."
+    If WebDeleteListed(session, requestNo, account, CStr(expected("ACT_DT_FR"))) Then Err.Raise WEB_ERROR, , "웹 목록에 요청이 남아 있습니다. 연결을 유지합니다."
+End Sub
+
+Private Function WebReadAfterSave(ByVal session As Object, ByVal requestNo As String) As Object
+    Dim form As Object, actual As Object
+    On Error GoTo Unavailable
+    Set form = WebLoadDetail(session, requestNo, True)
+    Set actual = form("Values")
+    Set WebReadAfterSave = actual
+    Exit Function
+Unavailable:
+    Set WebReadAfterSave = Nothing
+End Function
+
+Public Function WebRequestDisplayText(ByVal html As String) As String
+    Dim re As Object
+    Set re = CreateObject("VBScript.RegExp")
+    re.Global = True
+    re.IgnoreCase = True
+    re.Pattern = "<br\s*/?>|</(p|div|li)\s*>"
+    html = re.Replace(html, vbLf)
+    re.Pattern = "<[a-z/!][^>]*>"
+    html = WebNormalizeText(WebHtmlDecode(re.Replace(html, "")))
+    Do While Right$(html, 1) = vbLf
+        html = Left$(html, Len(html) - 1)
+    Loop
+    WebRequestDisplayText = Replace(html, ChrW(160), " ")
 End Function

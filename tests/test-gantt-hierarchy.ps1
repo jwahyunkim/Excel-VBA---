@@ -249,7 +249,7 @@ Failed:
     ReopenGanttHierarchyRegression = "FAIL: " & Err.Description
 End Function
 Public Function RunOutlineSelectionRegression() As String
-    Dim ws As Worksheet
+    Dim ws As Worksheet, selectionIndex As Long
     On Error GoTo Failed
     Set ws = ThisWorkbook.Worksheets("WebOutlineRegression")
     ws.Activate
@@ -257,6 +257,12 @@ Public Function RunOutlineSelectionRegression() As String
     ws.Outline.ShowLevels ColumnLevels:=3
     StartTaskOutlineViewMonitor
     Check ActiveWindow.SplitColumn = 0, "stage 3 should not freeze a detail column"
+    For selectionIndex = 1 To 100
+        ws.Cells(5 + selectionIndex Mod 3, COL_REQUEST).Select
+        ws.Cells(5 + selectionIndex Mod 3, COL_TYPE).Select
+    Next selectionIndex
+    Check Application.EnableEvents, "selection monitor disabled events"
+    Check ActiveCell.Column = ws.Range(COL_TYPE & "1").Column, "selection monitor moved active cell"
     ws.Outline.ShowLevels ColumnLevels:=1
     ws.Cells(7, COL_REQUEST).Select
     Check ActiveWindow.SplitColumn = 0, "selection event changed panes before returning"

@@ -75,7 +75,7 @@ Private Function MockPost(ByVal form As Object, ByVal values As Object, ByVal up
     If CStr(log.Cells(rowNum, "E").Value2) <> IIf(updateExisting, "갱신 시작", "등록 시작") Then Err.Raise vbObjectError + 7991, , "POST before start journal."
     If CStr(log.Cells(rowNum, "D").Value2) <> CStr(form("RequestNo")) Then Err.Raise vbObjectError + 7992, , "Candidate differs from journal."
     If Not ThisWorkbook.Saved Then Err.Raise vbObjectError + 7993, , "Journal was not persisted before POST."
-    If values.Count <> 13 Or CStr(values("GUBUN")) <> "PJT" Then Err.Raise vbObjectError + 7995, , "Unexpected form payload."
+    If values.Count <> IIf(updateExisting, 14, 13) Or CStr(values("GUBUN")) <> "PJT" Then Err.Raise vbObjectError + 7995, , "Unexpected form payload."
     WebUploadMockJournalChecks = WebUploadMockJournalChecks + 1
     If updateExisting Then WebUploadMockUpdateCount = WebUploadMockUpdateCount + 1 Else WebUploadMockPostCount = WebUploadMockPostCount + 1
     WebUploadMockPostedTitles = WebUploadMockPostedTitles & "|" & CStr(values("REQ_TIT"))
@@ -85,9 +85,7 @@ Private Function MockPost(ByVal form As Object, ByVal values As Object, ByVal up
     If outcome = "throw" Then Err.Raise vbObjectError + 7996, , "Mock POST response interrupted."
     If outcome = "success" Then
         Set stored = MockClone(values)
-        If updateExisting Then
-            If mMockRequests(CStr(form("RequestNo"))).Exists("ACT_RMK") Then stored("ACT_RMK") = mMockRequests(CStr(form("RequestNo")))("ACT_RMK")
-        End If
+        If Not updateExisting Then stored("ACT_RMK") = stored("REQ_RMK")
         WebUploadMockSetServer CStr(form("RequestNo")), stored
     ElseIf outcome = "partial" And updateExisting Then
         Set stored = MockClone(mMockRequests(CStr(form("RequestNo"))))
@@ -104,9 +102,18 @@ Private Function MockPost(ByVal form As Object, ByVal values As Object, ByVal up
 End Function
 
 Public Function WebPostRegistration(ByVal session As Object, ByVal form As Object, ByVal values As Object) As Object
+    If values.Exists("ACT_RMK") Or Len(Trim$(values("REQ_RMK"))) = 0 Then Err.Raise vbObjectError + 7997, , "HTML in registration"
     Set WebPostRegistration = MockPost(form, values, False)
 End Function
 
 Public Function WebPostUpdate(ByVal session As Object, ByVal form As Object, ByVal values As Object) As Object
-    Set WebPostUpdate = MockPost(form, values, True)
+    Dim merged As Object
+    If values.Count <= 2 Then
+        Set merged = MockClone(form("Values"))
+        If values.Exists("REQ_RMK") Then merged("REQ_RMK") = values("REQ_RMK")
+        merged("ACT_RMK") = values("ACT_RMK")
+        Set WebPostUpdate = MockPost(form, merged, True)
+    Else
+        Set WebPostUpdate = MockPost(form, values, True)
+    End If
 End Function

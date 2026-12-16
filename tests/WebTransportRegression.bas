@@ -28,7 +28,7 @@ Private Sub CheckExistingUpdates(ByVal session As Object, ByVal tracePath As Str
         values.Add CStr(key), form("Values")(key)
     Next key
     title = "[소분류] 갱신 ' + & %"
-    body = "<p>첫 줄 &amp; 50% + ! '()</p>" & vbCrLf & "둘째 줄"
+    body = "<p>첫 줄 &amp; 50% + ! '()<br>&nbsp;&nbsp;&nbsp;&nbsp;- 둘째 줄<br></p>"
     values("REQ_TIT") = title
     values("REQ_RMK") = body
     values("STS") = "5"
@@ -52,7 +52,7 @@ Private Sub CheckExistingUpdates(ByVal session As Object, ByVal tracePath As Str
     Set result = WebPostUpdate(session, form, values)
     Check result("Outcome") = "failed" And result("Code") = "requester_locked", "requester change rejected before POST"
     values.RemoveAll
-    values.Add "ACT_RMK", "must not overwrite web-only processing body"
+    values.Add "ADM_REMARK", "must not overwrite web-only remarks"
     Set result = WebPostUpdate(session, form, values)
     Check result("Outcome") = "failed" And result("Code") = "validation", "web-only field is not managed"
     values.RemoveAll
@@ -68,6 +68,12 @@ Private Sub CheckExistingUpdates(ByVal session As Object, ByVal tracePath As Str
     Check result("Outcome") = "failed" And result("Code") = "conflict", "remote change prevents overwrite"
     Check result("Values")("REQ_TIT") = "remote-title", "conflict includes current remote values"
 
+    Set form = WebLoadExisting(session, "RQ9106")
+    values.RemoveAll
+    values.Add "ACT_RMK", body
+    Set result = WebPostUpdate(session, form, values)
+    Check result("Code") = "conflict", "remote processing edit blocks overwrite"
+
     Trace tracePath, "partial save / lost second response"
     Set form = WebLoadExisting(session, "RQ9102")
     values.RemoveAll
@@ -78,6 +84,17 @@ Private Sub CheckExistingUpdates(ByVal session As Object, ByVal tracePath As Str
     Check result("Outcome") = "partial" And Not result("Success"), "request saved, processing not saved"
     Check result("RequestNo") = "RQ9102" And result("Values")("REQ_TIT") = "partial-title", "partial preserves exact request and confirmed values"
     Check result("Values")("ACT_TIME") = "30", "partial reports original processing value"
+
+    Trace tracePath, "separate processing body and blank project after request save"
+    Set form = WebLoadExisting(session, "RQ9105")
+    values.RemoveAll
+    values.Add "REQ_RMK", "[공통] 요청 요약"
+    values.Add "ACT_RMK", body
+    Set result = WebPostUpdate(session, form, values)
+    Check result("Success"), "distinct bodies verified on both tabs: " & result("Message")
+    Set form = WebLoadExisting(session, "RQ9105")
+    Check form("Values")("GUBUN") = "PJT", "project restored on processing tab"
+    Check form("Fields")("ACT_RMK") = body And form("Fields")("REQ_RMK") = "[공통] 요청 요약", "summary and details stored separately"
 
     Trace tracePath, "processing persisted despite lost response"
     Set form = WebLoadExisting(session, "RQ9103")
@@ -168,7 +185,7 @@ Public Function RunWebTransportRegression(Optional ByVal fixtureBaseUrl As Strin
         values.Add "GUBUN", "PJT"
         values.Add "REQ_UID", "u1"
         values.Add "REQ_TIT", "[소분류] 제목 + & 검증"
-        values.Add "REQ_RMK", "첫째 줄" & vbCrLf & "둘째 + & = %"
+        values.Add "REQ_RMK", "첫째 줄" & vbCrLf & String$(2, ChrW(160)) & "└ 둘째 + & = %"
         values.Add "STS", "1"
         values.Add "PGM_NM", "소분류"
         values.Add "PGM_ID", "P+A&B"
@@ -192,6 +209,13 @@ Public Function RunWebTransportRegression(Optional ByVal fixtureBaseUrl As Strin
         Set result = WebPostRegistration(session, form, values)
         Check result("Outcome") = "failed", "consumed form cannot be posted again"
         CheckExistingUpdates session, tracePath
+        Trace tracePath, "delete existing project on loopback only"
+        CheckHiddenDeleteRow session
+        Check WebDeleteListed(session, "RQ202610220001", "fixture-user", "2026-10-01"), "work date lookup"
+        Check WebDeleteListed(session, "RQ202610220001", "fixture-user", "2026-10-02"), "expanded date range lookup"
+        Set values = WebReadExistingValues(session, "RQ202610220001")
+        WebDeleteListedRequest session, "RQ202610220001", "fixture-user", values
+        Check Not WebDeleteListed(session, "RQ202610220001", "fixture-user"), "deleted record absent"
     End If
     Trace tracePath, "passed"
     RunWebTransportRegression = "PASS: encoding, HTML forms/options, DPAPI" & IIf(Len(fixtureBaseUrl) > 0, ", loopback registration/update/conflict/partial/readback/no retry", "")
@@ -200,3 +224,13 @@ Failed:
     RunWebTransportRegression = "FAIL: " & CStr(Err.Number) & " / " & Err.Description
     Trace tracePath, RunWebTransportRegression
 End Function
+
+Private Sub CheckHiddenDeleteRow(ByVal session As Object)
+    Dim listed As Boolean, blocked As Boolean
+    On Error Resume Next
+    listed = WebDeleteListed(session, "RQ202610220002", "fixture-user")
+    blocked = (Err.Number <> 0 And InStr(Err.Description, "상세 화면이 일치하지") > 0)
+    Err.Clear
+    On Error GoTo 0
+    Check blocked, "active detail hidden from list must not release binding"
+End Sub

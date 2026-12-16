@@ -24,15 +24,30 @@ Private Sub Workbook_Open()
     ' 2026-10-20 김좌현 수정 : 기존 생성 버튼을 새로고침으로 전환
     Dim ws As Worksheet
     ' 2026-10-20 김좌현 수정 : 저장된 완료 숨김 상태에 맞춰 버튼 문구 복원
+    Dim stage As String, previousEvents As Boolean, detail As String
+    previousEvents = Application.EnableEvents
+    On Error GoTo OpenFailed
+    stage = "배포 보안 확인"
     InitializeReleaseSecurity
+    stage = "단축키 등록"
     RegisterGanttShortcuts
+    stage = "웹등록 초기화"
     InitializeWebUpload
     For Each ws In ThisWorkbook.Worksheets
+        stage = ws.Name & " 새로고침 버튼"
         UpgradeGanttRefreshButtons ws
+        stage = ws.Name & " 완료 숨김 버튼"
         UpdateCompletedTaskButton ws
     Next ws
+    stage = "업무 계층 초기화"
     InitializeTaskHierarchyOutlines
+    stage = "화면 상태 확인"
     StartTaskOutlineViewMonitor
+    Exit Sub
+OpenFailed:
+    detail = stage & " 중 오류 " & Err.Number & vbCrLf & Err.Description
+    Application.EnableEvents = previousEvents
+    MsgBox detail & vbCrLf & "초기화가 중단되었습니다. 웹등록 실행을 보류하세요.", vbExclamation, "업무 간트 파일 열기"
 End Sub
 
 Private Sub Workbook_BeforeSave(ByVal SaveAsUI As Boolean, Cancel As Boolean)
@@ -246,8 +261,17 @@ Private Sub UnregisterGanttShortcuts()
 End Sub
 
 Private Sub Workbook_SheetSelectionChange(ByVal Sh As Object, ByVal Target As Range)
-    If TypeOf Sh Is Worksheet Then
-        RegisterGanttShortcuts
-        MaintainTaskOutlineOnSelection Sh
-    End If
+    Static handlingSelection As Boolean
+    If handlingSelection Then Exit Sub
+    If Not TypeOf Sh Is Worksheet Then Exit Sub
+    handlingSelection = True
+    On Error GoTo SelectionFailed
+    RegisterGanttShortcuts
+    MaintainTaskOutlineOnSelection Sh
+Finished:
+    handlingSelection = False
+    Exit Sub
+SelectionFailed:
+    Debug.Print "Workbook_SheetSelectionChange", Err.Number, Err.Description
+    Resume Finished
 End Sub

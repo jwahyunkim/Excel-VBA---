@@ -108,7 +108,7 @@ Public Sub 데이터_가져오기()
         If IsMigrationTaskPair(sourceSheet, targetBook) Then
             Set targetSheet = GetWorksheet(targetBook, sourceSheet.Name)
             If Not targetSheet Is Nothing Then
-                ImportTaskSheet sourceSheet, targetSheet, copiedObjectCount, failedObjectCount
+                ImportTaskSheet sourceSheet, targetSheet, copiedObjectCount, failedObjectCount, webMigrationPlan("Repairs")
                 importedSheetCount = importedSheetCount + 1
             End If
         End If
@@ -257,7 +257,8 @@ End Function
 Private Sub ImportTaskSheet(ByVal sourceSheet As Worksheet, _
                             ByVal targetSheet As Worksheet, _
                             ByRef copiedObjectCount As Long, _
-                            ByRef failedObjectCount As Long)
+                            ByRef failedObjectCount As Long, _
+                            Optional ByVal repairs As Object)
     Dim sourceLastRow As Long
     Dim targetLastRow As Long
     Dim clearLastRow As Long
@@ -381,6 +382,16 @@ Private Sub ImportTaskSheet(ByVal sourceSheet As Worksheet, _
         End If
     Next sourceOle
 
+    Dim repairId As Variant, memberChange As Variant
+    If Not repairs Is Nothing Then
+        For Each repairId In repairs.Keys
+            For Each memberChange In repairs(repairId)
+                If StrComp(targetSheet.Name, memberChange(0), vbTextCompare) = 0 Then
+                    targetSheet.Cells(memberChange(1), COL_WEB_TASK_ID).Value2 = memberChange(2)
+                End If
+            Next memberChange
+        Next repairId
+    End If
     ApplyTaskInputValidation targetSheet
     UpdateTaskNumbers targetSheet, sourceLastRow
     ApplyTaskTextDisplay targetSheet, Application.Max(DATA_START_ROW, sourceLastRow)
@@ -829,7 +840,7 @@ Private Function BuildWebMigrationPlan(ByVal sourceBook As Workbook, ByVal targe
     Dim plan As Object, pairs As Object, sourceIds As Object, targetIds As Object, retainedIds As Object
     Dim sourceOwners As Object, sourceDuplicates As Object, stateKeys As Object, requestOwners As Object
     Dim logRows As New Collection, stateRows As New Collection, sourceLogRows As New Collection
-    Dim sourceStateRows As New Collection, ws As Worksheet, log As Worksheet, state As Worksheet
+    Dim repairs As Object, ws As Worksheet, log As Worksheet, state As Worksheet
     Dim entry As Object, rowValues As Variant, key As Variant, sourceId As String, sheetName As String
     Dim r As Long, c As Long, lastRow As Long, importedLogs As Long, importedStates As Long
     Set plan = CreateObject("Scripting.Dictionary")
@@ -852,8 +863,12 @@ Private Function BuildWebMigrationPlan(ByVal sourceBook As Workbook, ByVal targe
             For r = DATA_START_ROW To GetMigrationLastRow(ws)
                 sourceId = WebMigrationCellText(ws, r, COL_WEB_TASK_ID)
                 If Len(sourceId) > 0 And HasTaskContent(ws, r) Then
-                    If sourceOwners.Exists(sourceId) Then sourceDuplicates(sourceId) = True
-                    sourceOwners(sourceId) = ws.Name & " " & CStr(r) & "행"
+                    If sourceOwners.Exists(sourceId) Then
+                        If Not sourceDuplicates.Exists(sourceId) Then sourceDuplicates.Add sourceId, New Collection
+                        sourceDuplicates(sourceId).Add Array(ws.Name, r)
+                    Else
+                        sourceOwners.Add sourceId, Array(ws.Name, r)
+                    End If
                 End If
             Next r
         End If
@@ -866,9 +881,9 @@ Private Function BuildWebMigrationPlan(ByVal sourceBook As Workbook, ByVal targe
     WebMigrationCollectLogIds log, pairs, sourceIds
     Set log = GetWorksheet(targetBook, WEB_LOG_SHEET_NAME)
     WebMigrationCollectLogIds log, pairs, targetIds
+    Set repairs = WebMigrationDictionary()
     For Each key In sourceIds.Keys
-        If sourceDuplicates.Exists(CStr(key)) Then _
-            Err.Raise vbObjectError + 2640, "BuildWebMigrationPlan", "원본 웹업무ID가 중복되어 이력을 가져올 수 없습니다: " & CStr(key)
+        If sourceDuplicates.Exists(key) Then PlanMemberRepairs sourceBook, pairs, sourceOwners, key, sourceDuplicates(key), repairs
         If retainedIds.Exists(CStr(key)) Then _
             Err.Raise vbObjectError + 2640, "BuildWebMigrationPlan", "가져올 웹업무ID가 가져오지 않는 대상 업무 시트와 중복됩니다: " & CStr(key)
     Next key
@@ -925,12 +940,14 @@ Private Function BuildWebMigrationPlan(ByVal sourceBook As Workbook, ByVal targe
                 For c = 1 To 15
                     sheetName = WebMigrationRowText(rowValues, c)
                 Next c
+                If repairs.Count > 0 Then RepairMemberList rowValues, repairs
                 WebMigrationValidateState rowValues, stateKeys, requestOwners
                 stateRows.Add rowValues
                 importedStates = importedStates + 1
             End If
         Next r
     End If
+    plan.Add "Repairs", repairs
     plan.Add "Logs", logRows
     plan.Add "States", stateRows
     plan.Add "ImportedLogCount", importedLogs
@@ -1130,4 +1147,71 @@ Private Sub WebMigrationValidateState(ByRef values As Variant, ByVal stateKeys A
             End If
         End If
     Next columnNum
+End Sub
+
+' 원본에는 쓰지 않는다. 등록 단위의 전체 행 순서가 저장된 구성과 일치해야 한다.
+Private Sub PlanMemberRepairs(ByVal source As Workbook, ByVal pairs As Object, ByVal owners As Object, _
+                              ByVal id As String, ByVal duplicates As Collection, ByVal repairs As Object)
+    Dim first As Variant, other As Variant, root As Variant, fixes As New Collection
+    Dim ws As Worksheet, history As Worksheet, state As Worksheet, r As Long, owner As String
+    Dim members As String, parts As Variant, part As Variant, hits As Long, matched As Boolean
+    first = owners(id)
+    If Not pairs.Exists(first(0)) Then GoTo Ambiguous
+    Set ws = source.Worksheets(first(0))
+    For Each other In duplicates
+        If other(0) <> first(0) Then GoTo Ambiguous
+        fixes.Add Array(other(0), other(1), NewWebTaskId())
+    Next other
+    Set history = GetWorksheet(source, WEB_LOG_SHEET_NAME)
+    If Not history Is Nothing Then
+        For r = 2 To WebMigrationLastRow(history, "M")
+            If StrComp(WebMigrationCellText(history, r, "C"), id, vbTextCompare) = 0 Then GoTo Ambiguous
+        Next r
+    End If
+    Set state = GetWorksheet(source, WEB_STATE_SHEET_NAME)
+    If state Is Nothing Then GoTo Ambiguous
+    For r = 2 To WebMigrationLastRow(state, "O")
+        owner = WebMigrationCellText(state, r, "A")
+        If StrComp(owner, id, vbTextCompare) = 0 Or _
+           StrComp(WebMigrationCellText(state, r, "F"), id, vbTextCompare) = 0 Then GoTo Ambiguous
+        members = WebMigrationCellText(state, r, "M")
+        If InStr(1, members & "|", "|" & id & "|", vbTextCompare) > 0 Then
+            If Not owners.Exists(owner) Then GoTo Ambiguous
+            root = owners(owner)
+            If root(0) <> first(0) Then GoTo Ambiguous
+            If StrComp(WebUnitMembers(ws, CLng(root(1))), members, vbTextCompare) <> 0 Then GoTo Ambiguous
+            hits = 0
+            parts = Split(members, "|")
+            For Each part In parts
+                If StrComp(part, id, vbTextCompare) = 0 Then hits = hits + 1
+            Next part
+            If hits <> duplicates.Count + 1 Then GoTo Ambiguous
+            matched = True
+        End If
+    Next r
+    If Not matched Then GoTo Ambiguous
+    repairs.Add id, fixes
+    Exit Sub
+Ambiguous:
+    Err.Raise vbObjectError + 2640, "BuildWebMigrationPlan", first(0) & " " & first(1) & _
+        "행의 웹업무ID가 중복되어 등록 단위를 확인할 수 없습니다: " & id
+End Sub
+
+Private Sub RepairMemberList(ByRef rowValues As Variant, ByVal repairs As Object)
+    Dim parts As Variant, i As Long, id As String, seen As Object, memberChange As Variant
+    Set seen = WebMigrationDictionary()
+    parts = Split(WebMigrationRowText(rowValues, 13), "|")
+    For i = 1 To UBound(parts)
+        id = parts(i)
+        If repairs.Exists(id) Then
+            If seen.Exists(id) Then
+                memberChange = repairs(id).Item(seen(id))
+                parts(i) = memberChange(2)
+            Else
+                seen(id) = 0
+            End If
+            seen(id) = seen(id) + 1
+        End If
+    Next i
+    If seen.Count > 0 Then rowValues(1, 13) = Join(parts, "|")
 End Sub

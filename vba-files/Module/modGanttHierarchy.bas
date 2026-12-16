@@ -541,12 +541,17 @@ Public Sub RunScheduledTaskOutlineViewTick()
 End Sub
 
 Private Function TaskVisibleColumnSignature(ByVal ws As Worksheet) As String
-    Dim visibleHeaders As Range
-    On Error Resume Next
-    Set visibleHeaders = ws.Range(COL_NO & HEADER_ROW & ":" & COL_STATUS & HEADER_ROW).SpecialCells(xlCellTypeVisible)
-    On Error GoTo 0
-    If visibleHeaders Is Nothing Then Exit Function
-    TaskVisibleColumnSignature = visibleHeaders.Address(False, False)
+    ' Avoid Excel's SelSpecial command during selection events, including filtered sheets.
+    Dim headers As Range, col As Range, signature As String
+    Set headers = ws.Range(COL_NO & HEADER_ROW & ":" & COL_STATUS & HEADER_ROW)
+    For Each col In headers.Columns
+        If col.EntireColumn.Hidden Then
+            signature = signature & "0"
+        Else
+            signature = signature & "1"
+        End If
+    Next col
+    TaskVisibleColumnSignature = signature
 End Function
 
 Private Sub RecordTaskVisibleColumns(ByVal ws As Worksheet)
